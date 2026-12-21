@@ -1,0 +1,277 @@
+Lab: Defining and Running Tekton Tasks
+Objectives
+By the end of this lab, you will be able to:
+
+Explain the structure of a Tekton Task (params, workspaces, steps, results)
+Create a single, correct Tekton Task that clones a Git repository and reports on it
+Run that Task standalone using a TaskRun and a shared workspace
+Verify Task execution and inspect results using the tkn CLI
+Prerequisites
+Before starting this lab, you should have:
+
+Basic familiarity with YAML syntax
+Basic Linux command-line experience
+A working Kubernetes cluster you control (this lab uses a local Kind cluster)
+Install the required tools with the exact commands below.
+
+# Install Docker (required to run Kind)
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+docker --version
+
+# Install kubectl (version-agnostic: latest stable)
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+kubectl version --client
+
+# Install Kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+kind version
+
+# Install the Tekton CLI (tkn)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+tkn version
+Create the cluster and install Tekton Pipelines:
+
+# Create a local Kubernetes cluster
+kind create cluster --name tekton-lab
+kubectl cluster-info --context kind-tekton-lab
+kubectl get nodes
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for all Tekton components to become ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+kubectl get pods -n tekton-pipelines
+Deliverable for setup: kubectl get pods -n tekton-pipelines shows all pods in Running status, and tkn version prints a client version.
+
+Task 1: Define a Custom Tekton Task
+In this task you will create one Tekton Task that clones a public Git repository into a workspace and then inspects it (counts files and prints the last commit message). This keeps every step working against the same workspace path, so there is no mismatch between what one step produces and what the next step reads.
+
+Step 1.1: Create the project directory
+mkdir -p ~/tekton-lab/tasks
+cd ~/tekton-lab/tasks
+Step 1.2: Write the Task definition
+Create the file clone-and-inspect-task.yaml with the full content below. Both steps share the single workspace named source, so the file the clone step writes is exactly the file the inspect step reads â�� there is no path mismatch.
+
+cat > clone-and-inspect-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: clone-and-inspect
+  labels:
+    app.kubernetes.io/version: "0.1"
+spec:
+  description: >-
+    Clones a Git repository into a shared workspace, then inspects
+    the checked-out source to report file count and last commit message.
+
+  params:
+    - name: repo-url
+      description: Git repository URL to clone
+      type: string
+      default: "https://github.com/tektoncd/pipeline.git"
+    - name: revision
+      description: Git revision to checkout (branch, tag, or sha)
+      type: string
+      default: "main"
+
+  workspaces:
+    - name: source
+      description: Shared workspace for the cloned repository
+      mountPath: /workspace/source
+
+  results:
+    - name: file-count
+      description: Number of files in the cloned repository
+    - name: last-commit
+      description: Subject line of the last commit
+
+  steps:
+    - name: clone-source
+      image: alpine/git:latest
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Cloning $(params.repo-url) at revision $(params.revision)"
+        git clone --depth 1 --branch $(params.revision) $(params.repo-url) . || \
+          (git clone $(params.repo-url) . && git checkout $(params.revision))
+        echo "Clone complete. Top-level contents:"
+        ls -la
+
+    - name: inspect-source
+      image: alpine/git:latest
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Inspecting repository contents..."
+
+        FILE_COUNT=$(find . -type f | wc -l)
+        echo "Total files found: $FILE_COUNT"
+
+        LAST_COMMIT=$(git log -1 --pretty=%s)
+        echo "Last commit message: $LAST_COMMIT"
+
+        echo -n "$FILE_COUNT" > $(results.file-count.path)
+        echo -n "$LAST_COMMIT" > $(results.last-commit.path)
+
+        echo "Inspection complete."
+EOF
+Apply the Task to the cluster:
+
+kubectl apply -f clone-and-inspect-task.yaml
+
+# Verify the Task was created
+tkn task list
+kubectl get tasks
+Deliverable: tkn task list shows a Task named clone-and-inspect. kubectl get tasks lists the same Task with a recent AGE.
+
+Task 2: Run the Task and Verify Results
+Step 2.1: Create a workspace backing store
+Tekton Tasks declare workspaces but do not bind storage themselves â�� storage is bound in the TaskRun. Create a PersistentVolume and PersistentVolumeClaim that the TaskRun will bind to the Task's source workspace.
+
+mkdir -p ~/tekton-lab/test-runs
+cd ~/tekton-lab/test-runs
+
+cat > workspace-pv.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: tekton-workspace-pv
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath:
+    path: /tmp/tekton-workspace
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: tekton-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: manual
+EOF
+
+kubectl apply -f workspace-pv.yaml
+
+# Verify the PVC is bound
+kubectl get pvc tekton-workspace-pvc
+Expected output: the STATUS column for tekton-workspace-pvc shows Bound.
+
+Step 2.2: Create and run a TaskRun
+The TaskRun binds the PVC to the source workspace that the Task declared, and supplies values for the repo-url and revision parameters.
+
+cat > clone-and-inspect-taskrun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  generateName: clone-and-inspect-run-
+spec:
+  taskRef:
+    name: clone-and-inspect
+  params:
+    - name: repo-url
+      value: "https://github.com/tektoncd/pipeline.git"
+    - name: revision
+      value: "main"
+  workspaces:
+    - name: source
+      persistentVolumeClaim:
+        claimName: tekton-workspace-pvc
+EOF
+
+kubectl apply -f clone-and-inspect-taskrun.yaml
+Step 2.3: Monitor execution and verify results
+# Stream logs from the most recently created TaskRun
+tkn taskrun logs --last -f
+
+# Confirm the TaskRun succeeded
+tkn taskrun list
+
+# Inspect the recorded results (file-count and last-commit)
+tkn taskrun describe --last
+Deliverable: tkn taskrun list shows the run with status Succeeded. tkn taskrun describe --last prints a Results section containing file-count (a positive number) and last-commit (a non-empty commit subject line). The streamed logs show output from both the clone-source and inspect-source steps, in that order.
+
+Step 2.4: Re-run the Task with different parameters (demonstrating reuse)
+To confirm the Task is reusable across different inputs, submit a second TaskRun against a different repository.
+
+cat > clone-and-inspect-taskrun-2.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  generateName: clone-and-inspect-run-
+spec:
+  taskRef:
+    name: clone-and-inspect
+  params:
+    - name: repo-url
+      value: "https://github.com/kubernetes/kubectl.git"
+    - name: revision
+      value: "master"
+  workspaces:
+    - name: source
+      persistentVolumeClaim:
+        claimName: tekton-workspace-pvc
+EOF
+
+kubectl apply -f clone-and-inspect-taskrun-2.yaml
+
+# Confirm both runs are listed, each with its own results
+tkn taskrun list
+tkn taskrun logs --last -f
+Deliverable: tkn taskrun list now shows two TaskRuns generated from the same Task definition (clone-and-inspect), each with status Succeeded and each reporting different file-count and last-commit values corresponding to its own repository â�� demonstrating that a single Task definition can be reused with different parameters.
+
+Expected Outcomes
+A single Tekton Task (clone-and-inspect) is defined, applied, and visible via tkn task list
+Two independent TaskRuns execute the same Task successfully with different parameters, each completing with status Succeeded
+Task results (file-count, last-commit) are visible via tkn taskrun describe --last for the most recent run
+Troubleshooting
+Error: error: unable to recognize "clone-and-inspect-taskrun.yaml": no matches for kind "TaskRun" in version "tekton.dev/v1beta1" Fix: Tekton Pipelines is not fully installed yet. Wait for it to finish initializing, then retry:
+
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+kubectl apply -f clone-and-inspect-taskrun.yaml
+Error: TaskRun stays in Pending status and kubectl describe taskrun <name> shows pod status "PersistentVolumeClaim is not bound" Fix: The PVC was not created or bound before the TaskRun ran. Confirm binding, then re-apply the TaskRun:
+
+kubectl get pvc tekton-workspace-pvc
+kubectl apply -f workspace-pv.yaml
+kubectl apply -f clone-and-inspect-taskrun.yaml
+Error: tkn taskrun logs --last -f shows the clone step failing with fatal: Remote branch main not found in upstream origin Fix: The revision parameter does not match a branch on the target repository. Re-run with the correct default branch name (check with git ls-remote --heads <repo-url>), for example:
+
+kubectl apply -f - << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  generateName: clone-and-inspect-run-
+spec:
+  taskRef:
+    name: clone-and-inspect
+  params:
+    - name: repo-url
+      value: "https://github.com/kubernetes/kubectl.git"
+    - name: revision
+      value: "master"
+  workspaces:
+    - name: source
+      persistentVolumeClaim:
+        claimName: tekton-workspace-pvc
+EOF
+Conclusion
+In this lab you built and ran a complete, self-contained Tekton Task from scratch: you defined clone-and-inspect with parameters, a shared workspace, multiple steps, and results, then bound real storage to it through a TaskRun and confirmed successful execution and result output using the tkn CLI. By running the same Task definition twice with different repository parameters, you also demonstrated that a single well-defined Task is reusable across different inputs without any changes to the Task itself. You now have a working pattern â�� parameters in, shared workspace in the middle, results out â�� that you can extend to more complex build, test, or deployment steps in future Tekton labs.

@@ -1,0 +1,63 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: clone-and-inspect
+  labels:
+    app.kubernetes.io/version: "0.1"
+spec:
+  description: >-
+    Clones a Git repository into a shared workspace, then inspects
+    the checked-out source to report file count and last commit message.
+
+  params:
+    - name: repo-url
+      description: Git repository URL to clone
+      type: string
+      default: "https://github.com/tektoncd/pipeline.git"
+    - name: revision
+      description: Git revision to checkout (branch, tag, or sha)
+      type: string
+      default: "main"
+
+  workspaces:
+    - name: source
+      description: Shared workspace for the cloned repository
+      mountPath: /workspace/source
+
+  results:
+    - name: file-count
+      description: Number of files in the cloned repository
+    - name: last-commit
+      description: Subject line of the last commit
+
+  steps:
+    - name: clone-source
+      image: alpine/git:latest
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Cloning $(params.repo-url) at revision $(params.revision)"
+        git clone --depth 1 --branch $(params.revision) $(params.repo-url) . || \
+          (git clone $(params.repo-url) . && git checkout $(params.revision))
+        echo "Clone complete. Top-level contents:"
+        ls -la
+
+    - name: inspect-source
+      image: alpine/git:latest
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Inspecting repository contents..."
+
+        FILE_COUNT=$(find . -type f | wc -l)
+        echo "Total files found: $FILE_COUNT"
+
+        LAST_COMMIT=$(git log -1 --pretty=%s)
+        echo "Last commit message: $LAST_COMMIT"
+
+        echo -n "$FILE_COUNT" > $(results.file-count.path)
+        echo -n "$LAST_COMMIT" > $(results.last-commit.path)
+
+        echo "Inspection complete."

@@ -1,0 +1,16 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  generateName: clone-and-inspect-run-
+spec:
+  taskRef:
+    name: clone-and-inspect
+  params:
+    - name: repo-url
+      value: "https://github.com/tektoncd/pipeline.git"
+    - name: revision
+      value: "main"
+  workspaces:
+    - name: source
+      persistentVolumeClaim:
+        claimName: tekton-workspace-pvc
