@@ -1,0 +1,20 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: git-event-listener
+  namespace: tekton-git-demo
+spec:
+  serviceAccountName: tekton-triggers-sa
+  triggers:
+    - name: git-push-trigger
+      bindings:
+        - ref: git-trigger-binding
+      template:
+        ref: git-trigger-template
+      interceptors:
+        - name: "validate-git-event"
+          ref:
+            name: "github"
+          params:
+            - name: "eventTypes"
+              value: ["push"]

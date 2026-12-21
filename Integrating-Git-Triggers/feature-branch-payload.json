@@ -1,0 +1,10 @@
+{
+  "repository": {
+    "clone_url": "file:///home/ubuntu/tekton-git-trigger-demo",
+    "name": "tekton-git-trigger-demo"
+  },
+  "head_commit": {
+    "id": "feature-123"
+  },
+  "ref": "refs/heads/feature/new-feature"
+}

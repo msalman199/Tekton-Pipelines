@@ -1,0 +1,26 @@
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: advanced-git-event-listener
+  namespace: tekton-git-demo
+spec:
+  serviceAccountName: tekton-triggers-sa
+  triggers:
+    - name: main-branch-trigger
+      bindings:
+        - ref: branch-trigger-binding
+      template:
+        ref: git-trigger-template
+      interceptors:
+        - name: "validate-git-event"
+          ref:
+            name: "github"
+          params:
+            - name: "eventTypes"
+              value: ["push"]
+        - name: "filter-main-branch"
+          ref:
+            name: "cel"
+          params:
+            - name: "filter"
+              value: "body.ref == 'refs/heads/main'"

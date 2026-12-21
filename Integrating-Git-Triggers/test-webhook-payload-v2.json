@@ -1,0 +1,15 @@
+{
+  "repository": {
+    "clone_url": "file:///home/ubuntu/tekton-git-trigger-demo",
+    "name": "tekton-git-trigger-demo"
+  },
+  "head_commit": {
+    "id": "main"
+  },
+  "ref": "refs/heads/main",
+  "commits": [
+    {
+      "message": "Update application to version 2.0.0 with enhanced logging"
+    }
+  ]
+}
