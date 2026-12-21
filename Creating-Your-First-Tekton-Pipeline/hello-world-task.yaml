@@ -1,0 +1,17 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-world-task
+spec:
+  description: A simple task that prints hello world
+  steps:
+    - name: say-hello
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "Hello World from Tekton!"
+          echo "Current date: $(date)"
+          echo "Running in container: $(hostname)"

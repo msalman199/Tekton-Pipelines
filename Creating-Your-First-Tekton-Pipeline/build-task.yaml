@@ -1,0 +1,40 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-code
+spec:
+  description: Simulates building application code
+  params:
+    - name: build-type
+      description: Type of build (debug/release)
+      type: string
+      default: "release"
+  steps:
+    - name: compile-code
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Build Process Started ==="
+          echo "Build type: $(params.build-type)"
+          echo "Compiling source code..."
+          sleep 3
+          echo "Running unit tests..."
+          sleep 2
+          echo "Creating build artifacts..."
+          sleep 1
+          echo "Build completed successfully!"
+    - name: package-artifacts
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Packaging Artifacts ==="
+          echo "Creating deployment package..."
+          sleep 2
+          echo "Package created: app-$(date +%Y%m%d-%H%M%S).tar.gz"
+          echo "Artifacts ready for deployment"

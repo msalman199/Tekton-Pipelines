@@ -1,0 +1,61 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: complete-ci-pipeline
+spec:
+  description: A complete CI pipeline with checkout, build, and test
+  params:
+    - name: repository-url
+      description: Git repository URL
+      type: string
+      default: "https://github.com/tekton-example/demo-app.git"
+    - name: branch
+      description: Git branch to build
+      type: string
+      default: "main"
+    - name: build-type
+      description: Build configuration
+      type: string
+      default: "release"
+    - name: test-suite
+      description: Test suite to execute
+      type: string
+      default: "all"
+  tasks:
+    - name: checkout-source
+      taskRef:
+        name: checkout-code
+      params:
+        - name: repository-url
+          value: $(params.repository-url)
+        - name: branch
+          value: $(params.branch)
+    
+    - name: build-application
+      taskRef:
+        name: build-code
+      params:
+        - name: build-type
+          value: $(params.build-type)
+      runAfter:
+        - checkout-source
+    
+    - name: test-application
+      taskRef:
+        name: run-tests
+      params:
+        - name: test-suite
+          value: $(params.test-suite)
+      runAfter:
+        - build-application
+    
+    - name: final-report
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "CI/CD Team"
+        - name: greeting-message
+          value: "Pipeline completed successfully! Great job"
+      runAfter:
+        - test-application

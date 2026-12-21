@@ -1,0 +1,30 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: checkout-code
+spec:
+  description: Simulates checking out source code
+  params:
+    - name: repository-url
+      description: Git repository URL
+      type: string
+      default: "https://github.com/example/repo.git"
+    - name: branch
+      description: Git branch to checkout
+      type: string
+      default: "main"
+  steps:
+    - name: simulate-checkout
+      image: alpine/git:latest
+      command:
+        - /bin/sh
+      args:
+        - -c
+        - |
+          echo "=== Code Checkout Simulation ==="
+          echo "Repository: $(params.repository-url)"
+          echo "Branch: $(params.branch)"
+          echo "Simulating git clone..."
+          sleep 2
+          echo "Code checkout completed successfully!"
+          echo "Files would be available in workspace"

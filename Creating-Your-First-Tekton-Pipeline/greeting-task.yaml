@@ -1,0 +1,48 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: greeting-task
+spec:
+  description: A task that greets someone with a custom message
+  params:
+    - name: person-name
+      description: Name of the person to greet
+      type: string
+      default: "World"
+    - name: greeting-message
+      description: The greeting message
+      type: string
+      default: "Hello"
+  steps:
+    - name: generate-greeting
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "$(params.greeting-message), $(params.person-name)!"
+          echo "This greeting was generated at: $(date)"
+    - name: create-file
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "$(params.greeting-message), $(params.person-name)!" > /tmp/greeting.txt
+          echo "File created with greeting message"
+          cat /tmp/greeting.txt
+    - name: system-info
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== System Information ==="
+          echo "Hostname: $(hostname)"
+          echo "User: $(whoami)"
+          echo "Working Directory: $(pwd)"
+          echo "Available disk space:"
+          df -h /tmp

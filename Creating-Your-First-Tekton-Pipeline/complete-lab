@@ -1,0 +1,735 @@
+Lab 2: Creating Your First Tekton Pipeline
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand the core concepts of Tekton Pipelines and their components
+Install and configure Tekton Pipelines on a Kubernetes cluster
+Create and define Tekton Tasks using Custom Resource Definitions (CRDs)
+Build a complete Tekton Pipeline with multiple steps
+Execute pipelines and monitor their execution status
+Troubleshoot common pipeline issues and understand logs
+Apply best practices for pipeline design and task organization
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML syntax and structure
+Basic command-line interface (CLI) experience
+Understanding of containerization concepts
+Knowledge of Git version control basics
+Lab Environment Setup
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during this lab.
+
+Task 1: Environment Preparation and Tool Installation
+Subtask 1.1: Install Docker
+First, we need to install Docker as our container runtime.
+
+# Update the package index
+sudo apt update
+
+# Install required packages
+sudo apt install -y apt-transport-https ca-certificates curl gnupg lsb-release
+
+# Add Docker's official GPG key
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+
+# Add Docker repository
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+# Update package index again
+sudo apt update
+
+# Install Docker
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+
+# Start and enable Docker service
+sudo systemctl start docker
+sudo systemctl enable docker
+Log out and log back in for the group changes to take effect, or run:
+
+newgrp docker
+Verify Docker installation:
+
+docker --version
+docker run hello-world
+Subtask 1.2: Install kubectl
+Install the Kubernetes command-line tool:
+
+# Download kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+# Make kubectl executable
+chmod +x kubectl
+
+# Move kubectl to PATH
+sudo mv kubectl /usr/local/bin/
+
+# Verify installation
+kubectl version --client
+Subtask 1.3: Install and Start Minikube
+Install Minikube to run a local Kubernetes cluster:
+
+# Download Minikube
+curl -LO https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+
+# Install Minikube
+sudo install minikube-linux-amd64 /usr/local/bin/minikube
+
+# Start Minikube cluster
+minikube start --driver=docker
+
+# Verify cluster is running
+kubectl cluster-info
+kubectl get nodes
+Subtask 1.4: Install Tekton Pipelines
+Install Tekton Pipelines on your Kubernetes cluster:
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Subtask 1.5: Install Tekton CLI (tkn)
+Install the Tekton CLI for easier pipeline management:
+
+# Download Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Extract the archive
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Move tkn to PATH
+sudo mv tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Task 2: Creating Your First Tekton Task
+Subtask 2.1: Understanding Tekton Tasks
+A Tekton Task is a collection of steps that run sequentially in a pod. Each step runs in its own container and can perform specific operations like building code, running tests, or deploying applications.
+
+Subtask 2.2: Create a Simple Hello World Task
+Create your first Tekton Task:
+
+# Create a directory for our Tekton resources
+mkdir -p ~/tekton-lab
+cd ~/tekton-lab
+
+# Create the hello-world task
+cat << 'EOF' > hello-world-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-world-task
+spec:
+  description: A simple task that prints hello world
+  steps:
+    - name: say-hello
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "Hello World from Tekton!"
+          echo "Current date: $(date)"
+          echo "Running in container: $(hostname)"
+EOF
+
+# Apply the task to the cluster
+kubectl apply -f hello-world-task.yaml
+
+# Verify the task was created
+tkn task list
+Subtask 2.3: Run the Task
+Execute the task using a TaskRun:
+
+# Create and run a TaskRun
+cat << 'EOF' > hello-world-taskrun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: hello-world-taskrun
+spec:
+  taskRef:
+    name: hello-world-task
+EOF
+
+# Apply the TaskRun
+kubectl apply -f hello-world-taskrun.yaml
+
+# Monitor the TaskRun
+tkn taskrun logs hello-world-taskrun -f
+
+# Check TaskRun status
+tkn taskrun describe hello-world-taskrun
+Task 3: Creating a Multi-Step Task with Parameters
+Subtask 3.1: Create a Parameterized Task
+Create a more complex task that accepts parameters:
+
+cat << 'EOF' > greeting-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: greeting-task
+spec:
+  description: A task that greets someone with a custom message
+  params:
+    - name: person-name
+      description: Name of the person to greet
+      type: string
+      default: "World"
+    - name: greeting-message
+      description: The greeting message
+      type: string
+      default: "Hello"
+  steps:
+    - name: generate-greeting
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "$(params.greeting-message), $(params.person-name)!"
+          echo "This greeting was generated at: $(date)"
+    - name: create-file
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "$(params.greeting-message), $(params.person-name)!" > /tmp/greeting.txt
+          echo "File created with greeting message"
+          cat /tmp/greeting.txt
+    - name: system-info
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== System Information ==="
+          echo "Hostname: $(hostname)"
+          echo "User: $(whoami)"
+          echo "Working Directory: $(pwd)"
+          echo "Available disk space:"
+          df -h /tmp
+EOF
+
+# Apply the task
+kubectl apply -f greeting-task.yaml
+
+# Verify the task
+tkn task describe greeting-task
+Subtask 3.2: Run the Parameterized Task
+Execute the task with custom parameters:
+
+cat << 'EOF' > greeting-taskrun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: greeting-taskrun
+spec:
+  taskRef:
+    name: greeting-task
+  params:
+    - name: person-name
+      value: "Tekton Developer"
+    - name: greeting-message
+      value: "Welcome to the world of CI/CD"
+EOF
+
+# Apply and run the TaskRun
+kubectl apply -f greeting-taskrun.yaml
+
+# Monitor the execution
+tkn taskrun logs greeting-taskrun -f
+
+# Check the results
+tkn taskrun describe greeting-taskrun
+Task 4: Building Your First Complete Pipeline
+Subtask 4.1: Create Multiple Tasks for the Pipeline
+First, create a task that simulates code checkout:
+
+cat << 'EOF' > checkout-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: checkout-code
+spec:
+  description: Simulates checking out source code
+  params:
+    - name: repository-url
+      description: Git repository URL
+      type: string
+      default: "https://github.com/example/repo.git"
+    - name: branch
+      description: Git branch to checkout
+      type: string
+      default: "main"
+  steps:
+    - name: simulate-checkout
+      image: alpine/git:latest
+      command:
+        - /bin/sh
+      args:
+        - -c
+        - |
+          echo "=== Code Checkout Simulation ==="
+          echo "Repository: $(params.repository-url)"
+          echo "Branch: $(params.branch)"
+          echo "Simulating git clone..."
+          sleep 2
+          echo "Code checkout completed successfully!"
+          echo "Files would be available in workspace"
+EOF
+
+kubectl apply -f checkout-task.yaml
+Create a task that simulates building code:
+
+cat << 'EOF' > build-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-code
+spec:
+  description: Simulates building application code
+  params:
+    - name: build-type
+      description: Type of build (debug/release)
+      type: string
+      default: "release"
+  steps:
+    - name: compile-code
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Build Process Started ==="
+          echo "Build type: $(params.build-type)"
+          echo "Compiling source code..."
+          sleep 3
+          echo "Running unit tests..."
+          sleep 2
+          echo "Creating build artifacts..."
+          sleep 1
+          echo "Build completed successfully!"
+    - name: package-artifacts
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Packaging Artifacts ==="
+          echo "Creating deployment package..."
+          sleep 2
+          echo "Package created: app-$(date +%Y%m%d-%H%M%S).tar.gz"
+          echo "Artifacts ready for deployment"
+EOF
+
+kubectl apply -f build-task.yaml
+Create a task that simulates testing:
+
+cat << 'EOF' > test-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: run-tests
+spec:
+  description: Runs automated tests
+  params:
+    - name: test-suite
+      description: Test suite to run
+      type: string
+      default: "all"
+  steps:
+    - name: unit-tests
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Running Unit Tests ==="
+          echo "Test suite: $(params.test-suite)"
+          echo "Executing unit tests..."
+          sleep 3
+          echo "Unit tests: 25 passed, 0 failed"
+    - name: integration-tests
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Running Integration Tests ==="
+          echo "Setting up test environment..."
+          sleep 2
+          echo "Running integration tests..."
+          sleep 4
+          echo "Integration tests: 12 passed, 0 failed"
+    - name: test-report
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Test Report ==="
+          echo "Total tests executed: 37"
+          echo "Passed: 37"
+          echo "Failed: 0"
+          echo "Test coverage: 85%"
+          echo "All tests passed successfully!"
+EOF
+
+kubectl apply -f test-task.yaml
+Subtask 4.2: Create the Complete Pipeline
+Now create a pipeline that orchestrates all these tasks:
+
+cat << 'EOF' > complete-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: complete-ci-pipeline
+spec:
+  description: A complete CI pipeline with checkout, build, and test
+  params:
+    - name: repository-url
+      description: Git repository URL
+      type: string
+      default: "https://github.com/tekton-example/demo-app.git"
+    - name: branch
+      description: Git branch to build
+      type: string
+      default: "main"
+    - name: build-type
+      description: Build configuration
+      type: string
+      default: "release"
+    - name: test-suite
+      description: Test suite to execute
+      type: string
+      default: "all"
+  tasks:
+    - name: checkout-source
+      taskRef:
+        name: checkout-code
+      params:
+        - name: repository-url
+          value: $(params.repository-url)
+        - name: branch
+          value: $(params.branch)
+    
+    - name: build-application
+      taskRef:
+        name: build-code
+      params:
+        - name: build-type
+          value: $(params.build-type)
+      runAfter:
+        - checkout-source
+    
+    - name: test-application
+      taskRef:
+        name: run-tests
+      params:
+        - name: test-suite
+          value: $(params.test-suite)
+      runAfter:
+        - build-application
+    
+    - name: final-report
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "CI/CD Team"
+        - name: greeting-message
+          value: "Pipeline completed successfully! Great job"
+      runAfter:
+        - test-application
+EOF
+
+kubectl apply -f complete-pipeline.yaml
+Subtask 4.3: Execute the Complete Pipeline
+Create and run a PipelineRun:
+
+cat << 'EOF' > complete-pipelinerun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: complete-ci-pipelinerun
+spec:
+  pipelineRef:
+    name: complete-ci-pipeline
+  params:
+    - name: repository-url
+      value: "https://github.com/my-org/awesome-app.git"
+    - name: branch
+      value: "develop"
+    - name: build-type
+      value: "release"
+    - name: test-suite
+      value: "full"
+EOF
+
+kubectl apply -f complete-pipelinerun.yaml
+Task 5: Monitoring and Managing Pipeline Execution
+Subtask 5.1: Monitor Pipeline Execution
+Use various methods to monitor your pipeline:
+
+# Watch the pipeline execution in real-time
+tkn pipelinerun logs complete-ci-pipelinerun -f
+
+# Check pipeline status
+tkn pipelinerun describe complete-ci-pipelinerun
+
+# List all pipeline runs
+tkn pipelinerun list
+
+# Get detailed information about the pipeline
+tkn pipeline describe complete-ci-pipeline
+Subtask 5.2: Explore Pipeline Results
+Check the results and status of individual tasks:
+
+# List all task runs from the pipeline
+kubectl get taskruns
+
+# Check individual task run details
+tkn taskrun list
+
+# View logs from a specific task
+tkn taskrun logs complete-ci-pipelinerun-checkout-source
+
+# Check the status of all components
+kubectl get tektoncd -A
+Subtask 5.3: Pipeline Management Commands
+Learn useful management commands:
+
+# List all pipelines
+tkn pipeline list
+
+# List all tasks
+tkn task list
+
+# Delete a pipeline run
+# tkn pipelinerun delete complete-ci-pipelinerun
+
+# Cancel a running pipeline
+# tkn pipelinerun cancel complete-ci-pipelinerun
+
+# View pipeline run in different formats
+tkn pipelinerun describe complete-ci-pipelinerun -o yaml
+Task 6: Advanced Pipeline Features
+Subtask 6.1: Create a Pipeline with Conditional Execution
+Create a pipeline that demonstrates conditional task execution:
+
+cat << 'EOF' > conditional-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-pipeline
+spec:
+  description: Pipeline with conditional task execution
+  params:
+    - name: run-tests
+      description: Whether to run tests
+      type: string
+      default: "true"
+    - name: deploy-environment
+      description: Environment to deploy to
+      type: string
+      default: "staging"
+  tasks:
+    - name: always-build
+      taskRef:
+        name: build-code
+      params:
+        - name: build-type
+          value: "release"
+    
+    - name: conditional-test
+      taskRef:
+        name: run-tests
+      when:
+        - input: $(params.run-tests)
+          operator: in
+          values: ["true", "yes", "1"]
+      runAfter:
+        - always-build
+    
+    - name: deploy-staging
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "Staging Environment"
+        - name: greeting-message
+          value: "Deploying to"
+      when:
+        - input: $(params.deploy-environment)
+          operator: in
+          values: ["staging", "stage"]
+      runAfter:
+        - conditional-test
+    
+    - name: deploy-production
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "Production Environment"
+        - name: greeting-message
+          value: "Deploying to"
+      when:
+        - input: $(params.deploy-environment)
+          operator: in
+          values: ["production", "prod"]
+      runAfter:
+        - conditional-test
+EOF
+
+kubectl apply -f conditional-pipeline.yaml
+Subtask 6.2: Run the Conditional Pipeline
+Test the conditional pipeline with different parameters:
+
+# Run with tests enabled and staging deployment
+cat << 'EOF' > conditional-run-staging.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-run-staging
+spec:
+  pipelineRef:
+    name: conditional-pipeline
+  params:
+    - name: run-tests
+      value: "true"
+    - name: deploy-environment
+      value: "staging"
+EOF
+
+kubectl apply -f conditional-run-staging.yaml
+
+# Monitor the execution
+tkn pipelinerun logs conditional-run-staging -f
+Task 7: Troubleshooting and Best Practices
+Subtask 7.1: Common Troubleshooting Commands
+Learn how to troubleshoot pipeline issues:
+
+# Check cluster resources
+kubectl get all -n tekton-pipelines
+
+# View events for debugging
+kubectl get events --sort-by=.metadata.creationTimestamp
+
+# Check pod logs for failed tasks
+kubectl logs -l tekton.dev/task=hello-world-task
+
+# Describe resources for detailed information
+kubectl describe pipelinerun complete-ci-pipelinerun
+
+# Check resource usage
+kubectl top pods -n tekton-pipelines
+Subtask 7.2: Pipeline Cleanup
+Clean up resources to free up cluster space:
+
+# Delete specific pipeline runs
+tkn pipelinerun delete complete-ci-pipelinerun
+
+# Delete all completed pipeline runs
+tkn pipelinerun delete --all
+
+# Clean up tasks and pipelines
+kubectl delete task hello-world-task greeting-task checkout-code build-code run-tests
+kubectl delete pipeline complete-ci-pipeline conditional-pipeline
+
+# Verify cleanup
+tkn pipeline list
+tkn task list
+tkn pipelinerun list
+Subtask 7.3: Best Practices Summary
+Key best practices for Tekton pipelines:
+
+Use meaningful names for tasks, pipelines, and parameters
+Parameterize your tasks to make them reusable
+Use appropriate base images for your tasks
+Implement proper error handling in your scripts
+Use workspaces for sharing data between tasks
+Monitor resource usage to optimize performance
+Clean up old pipeline runs regularly
+Use conditional execution to optimize pipeline flow
+Document your pipelines with descriptions
+Test pipelines thoroughly before production use
+Troubleshooting Common Issues
+Issue 1: Pipeline Stuck in Pending State
+Problem: Pipeline runs remain in pending state Solution:
+
+# Check if Tekton components are running
+kubectl get pods -n tekton-pipelines
+
+# Restart Tekton controller if needed
+kubectl rollout restart deployment/tekton-pipelines-controller -n tekton-pipelines
+Issue 2: Task Fails with Image Pull Errors
+Problem: Tasks fail because container images cannot be pulled Solution:
+
+# Use reliable base images
+# Check image availability
+docker pull ubuntu:20.04
+
+# Verify cluster has internet access
+kubectl run test-pod --image=ubuntu:20.04 --rm -it -- /bin/bash
+Issue 3: Resource Constraints
+Problem: Tasks fail due to insufficient resources Solution:
+
+# Check cluster resources
+kubectl describe nodes
+
+# Monitor resource usage
+kubectl top nodes
+kubectl top pods -A
+Conclusion
+Congratulations! You have successfully completed Lab 2: Creating Your First Tekton Pipeline. In this comprehensive lab, you have accomplished the following:
+
+Key Achievements:
+
+Environment Setup: Successfully installed and configured a complete Tekton development environment including Docker, Kubernetes (Minikube), Tekton Pipelines, and the Tekton CLI on a single Linux machine.
+
+Task Creation: Created multiple types of Tekton Tasks, from simple hello-world examples to complex multi-step tasks with parameters, demonstrating the flexibility and power of Tekton's task system.
+
+Pipeline Development: Built complete CI/CD pipelines that orchestrate multiple tasks in sequence, including checkout, build, test, and deployment simulation phases.
+
+Advanced Features: Explored conditional execution, parameterization, and pipeline management techniques that are essential for real-world CI/CD implementations.
+
+Monitoring and Management: Learned to monitor pipeline execution, troubleshoot issues, and manage pipeline resources effectively using both kubectl and tkn CLI tools.
+
+Why This Matters:
+
+Understanding Tekton Pipelines is crucial in modern DevOps practices because:
+
+Cloud-Native CI/CD: Tekton provides Kubernetes-native continuous integration and deployment capabilities
+Vendor Neutrality: As an open-source project, Tekton avoids vendor lock-in while providing enterprise-grade features
+Scalability: Tekton pipelines can scale automatically with your Kubernetes cluster
+Reusability: Tasks and pipelines can be shared and reused across different projects and teams
+Integration: Tekton integrates seamlessly with other cloud-native tools and platforms
+Next Steps:
+
+With this foundation, you are now prepared to:
+
+Design and implement production-ready CI/CD pipelines
+Integrate Tekton with source control systems like Git
+Implement advanced pipeline patterns including parallel execution and complex workflows
+Explore Tekton Triggers for event-driven pipeline execution
+Integrate with container registries and deployment platforms
+This lab has provided you with practical, hands-on experience that directly applies to real-world DevOps scenarios, making you better equipped to implement modern CI/CD solutions in your projects and organization.

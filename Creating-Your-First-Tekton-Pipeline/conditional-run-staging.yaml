@@ -1,0 +1,12 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-run-staging
+spec:
+  pipelineRef:
+    name: conditional-pipeline
+  params:
+    - name: run-tests
+      value: "true"
+    - name: deploy-environment
+      value: "staging"

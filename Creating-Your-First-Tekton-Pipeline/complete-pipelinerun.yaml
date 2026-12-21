@@ -1,0 +1,16 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: complete-ci-pipelinerun
+spec:
+  pipelineRef:
+    name: complete-ci-pipeline
+  params:
+    - name: repository-url
+      value: "https://github.com/my-org/awesome-app.git"
+    - name: branch
+      value: "develop"
+    - name: build-type
+      value: "release"
+    - name: test-suite
+      value: "full"

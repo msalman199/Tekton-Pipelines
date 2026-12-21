@@ -1,0 +1,50 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: run-tests
+spec:
+  description: Runs automated tests
+  params:
+    - name: test-suite
+      description: Test suite to run
+      type: string
+      default: "all"
+  steps:
+    - name: unit-tests
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Running Unit Tests ==="
+          echo "Test suite: $(params.test-suite)"
+          echo "Executing unit tests..."
+          sleep 3
+          echo "Unit tests: 25 passed, 0 failed"
+    - name: integration-tests
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Running Integration Tests ==="
+          echo "Setting up test environment..."
+          sleep 2
+          echo "Running integration tests..."
+          sleep 4
+          echo "Integration tests: 12 passed, 0 failed"
+    - name: test-report
+      image: ubuntu:20.04
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "=== Test Report ==="
+          echo "Total tests executed: 37"
+          echo "Passed: 37"
+          echo "Failed: 0"
+          echo "Test coverage: 85%"
+          echo "All tests passed successfully!"

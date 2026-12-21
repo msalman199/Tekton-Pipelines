@@ -1,0 +1,12 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: greeting-taskrun
+spec:
+  taskRef:
+    name: greeting-task
+  params:
+    - name: person-name
+      value: "Tekton Developer"
+    - name: greeting-message
+      value: "Welcome to the world of CI/CD"

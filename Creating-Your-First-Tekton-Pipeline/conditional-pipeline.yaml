@@ -1,0 +1,62 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-pipeline
+spec:
+  description: Pipeline with conditional task execution
+  params:
+    - name: run-tests
+      description: Whether to run tests
+      type: string
+      default: "true"
+    - name: deploy-environment
+      description: Environment to deploy to
+      type: string
+      default: "staging"
+  tasks:
+    - name: always-build
+      taskRef:
+        name: build-code
+      params:
+        - name: build-type
+          value: "release"
+    
+    - name: conditional-test
+      taskRef:
+        name: run-tests
+      when:
+        - input: $(params.run-tests)
+          operator: in
+          values: ["true", "yes", "1"]
+      runAfter:
+        - always-build
+    
+    - name: deploy-staging
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "Staging Environment"
+        - name: greeting-message
+          value: "Deploying to"
+      when:
+        - input: $(params.deploy-environment)
+          operator: in
+          values: ["staging", "stage"]
+      runAfter:
+        - conditional-test
+    
+    - name: deploy-production
+      taskRef:
+        name: greeting-task
+      params:
+        - name: person-name
+          value: "Production Environment"
+        - name: greeting-message
+          value: "Deploying to"
+      when:
+        - input: $(params.deploy-environment)
+          operator: in
+          values: ["production", "prod"]
+      runAfter:
+        - conditional-test
