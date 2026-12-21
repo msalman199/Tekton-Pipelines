@@ -1,0 +1,55 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: enhanced-build-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-enhanced-app
+    - name: replicas
+      description: Number of replicas
+      type: string
+      default: "3"
+    - name: cpu-request
+      description: CPU request
+      type: string
+      default: "100m"
+    - name: memory-request
+      description: Memory request
+      type: string
+      default: "128Mi"
+    - name: cpu-limit
+      description: CPU limit
+      type: string
+      default: "500m"
+    - name: memory-limit
+      description: Memory limit
+      type: string
+      default: "256Mi"
+  tasks:
+    - name: build-app
+      taskRef:
+        name: simple-build
+      params:
+        - name: app-name
+          value: $(params.app-name)
+    - name: deploy-app
+      taskRef:
+        name: enhanced-deploy
+      runAfter:
+        - build-app
+      params:
+        - name: app-name
+          value: $(params.app-name)
+        - name: replicas
+          value: $(params.replicas)
+        - name: cpu-request
+          value: $(params.cpu-request)
+        - name: memory-request
+          value: $(params.memory-request)
+        - name: cpu-limit
+          value: $(params.cpu-limit)
+        - name: memory-limit
+          value: $(params.memory-limit)

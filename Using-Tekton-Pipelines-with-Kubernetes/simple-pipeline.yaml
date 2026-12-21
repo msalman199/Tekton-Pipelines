@@ -1,0 +1,25 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: simple-build-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-demo-app
+  tasks:
+    - name: build-app
+      taskRef:
+        name: simple-build
+      params:
+        - name: app-name
+          value: $(params.app-name)
+    - name: deploy-app
+      taskRef:
+        name: simple-deploy
+      runAfter:
+        - build-app
+      params:
+        - name: app-name
+          value: $(params.app-name)

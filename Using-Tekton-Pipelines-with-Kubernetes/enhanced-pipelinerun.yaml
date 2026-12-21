@@ -1,0 +1,20 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  generateName: enhanced-build-deploy-run-
+spec:
+  pipelineRef:
+    name: enhanced-build-deploy-pipeline
+  params:
+    - name: app-name
+      value: tekton-enhanced-app
+    - name: replicas
+      value: "3"
+    - name: cpu-request
+      value: "100m"
+    - name: memory-request
+      value: "128Mi"
+    - name: cpu-limit
+      value: "500m"
+    - name: memory-limit
+      value: "256Mi"

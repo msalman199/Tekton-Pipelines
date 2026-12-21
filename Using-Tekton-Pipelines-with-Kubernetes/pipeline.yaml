@@ -1,0 +1,58 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: build-and-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-demo-app
+    - name: image-name
+      description: Name of the image to build and deploy
+      type: string
+      default: tekton-demo:latest
+    - name: git-url
+      description: Git repository URL
+      type: string
+    - name: git-revision
+      description: Git revision to checkout
+      type: string
+      default: main
+  workspaces:
+    - name: shared-data
+      description: Workspace for sharing data between tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+        kind: ClusterTask
+      workspaces:
+        - name: output
+          workspace: shared-data
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+    - name: build-image
+      taskRef:
+        name: build-docker-image
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+      params:
+        - name: image-name
+          value: $(params.image-name)
+    - name: deploy-app
+      taskRef:
+        name: deploy-to-kubernetes
+      runAfter:
+        - build-image
+      params:
+        - name: image-name
+          value: $(params.image-name)
+        - name: app-name
+          value: $(params.app-name)

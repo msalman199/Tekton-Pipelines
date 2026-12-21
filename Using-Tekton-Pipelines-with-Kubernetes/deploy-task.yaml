@@ -1,0 +1,41 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-to-kubernetes
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to deploy
+      type: string
+    - name: app-name
+      description: Name of the application
+      type: string
+    - name: namespace
+      description: Kubernetes namespace
+      type: string
+      default: default
+  steps:
+    - name: deploy
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create deployment
+        kubectl create deployment $(params.app-name) \
+          --image=$(params.image-name) \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Create service
+        kubectl expose deployment $(params.app-name) \
+          --port=80 \
+          --target-port=80 \
+          --type=NodePort \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Wait for deployment to be ready
+        kubectl rollout status deployment/$(params.app-name) \
+          --namespace=$(params.namespace) \
+          --timeout=300s

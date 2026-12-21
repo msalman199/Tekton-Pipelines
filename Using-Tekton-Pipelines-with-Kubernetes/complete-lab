@@ -1,0 +1,1010 @@
+Lab 5: Using Tekton Pipelines with Kubernetes
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a Kubernetes cluster
+Create and execute Tekton Tasks and Pipelines for application deployment
+Set up deployment scaling and health checks using Kubernetes resources
+Monitor deployment progress through Tekton Dashboard and kubectl commands
+Understand the integration between Tekton CI/CD pipelines and Kubernetes deployments
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML configuration files
+Basic knowledge of containerization and Docker concepts
+Understanding of CI/CD pipeline concepts
+Experience with Linux command line operations
+Lab Environment Setup
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Task 1: Setting Up the Environment
+Subtask 1.1: Install Docker
+First, we need to install Docker to work with containers.
+
+# Update the package index
+sudo apt update
+
+# Install required packages
+sudo apt install -y apt-transport-https ca-certificates curl gnupg lsb-release
+
+# Add Docker's official GPG key
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+
+# Set up the stable repository
+echo "deb [arch=amd64 signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+# Update package index again
+sudo apt update
+
+# Install Docker Engine
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+
+# Start and enable Docker service
+sudo systemctl start docker
+sudo systemctl enable docker
+
+# Apply group changes
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 1.2: Install kubectl
+Install the Kubernetes command-line tool.
+
+# Download kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+# Make kubectl executable
+chmod +x kubectl
+
+# Move kubectl to PATH
+sudo mv kubectl /usr/local/bin/
+
+# Verify installation
+kubectl version --client
+Subtask 1.3: Install and Start Minikube
+Set up a local Kubernetes cluster using Minikube.
+
+# Download Minikube
+curl -LO https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+
+# Install Minikube
+sudo install minikube-linux-amd64 /usr/local/bin/minikube
+
+# Start Minikube cluster
+minikube start --driver=docker --cpus=2 --memory=4096
+
+# Verify cluster is running
+kubectl cluster-info
+
+# Enable necessary addons
+minikube addons enable ingress
+minikube addons enable dashboard
+Subtask 1.4: Install Tekton Pipelines
+Install Tekton Pipelines on the Kubernetes cluster.
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Subtask 1.5: Install Tekton CLI (tkn)
+Install the Tekton command-line interface.
+
+# Download Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Extract the archive
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Move tkn to PATH
+sudo mv tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Task 2: Create a Tekton Pipeline to Deploy an Application
+Subtask 2.1: Create a Sample Application
+First, let's create a simple web application to deploy.
+
+# Create project directory
+mkdir -p ~/tekton-lab/app
+cd ~/tekton-lab/app
+
+# Create a simple HTML file
+cat > index.html << 'EOF'
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Tekton Pipeline Demo</title>
+    <style>
+        body { font-family: Arial, sans-serif; margin: 40px; }
+        .container { max-width: 600px; margin: 0 auto; text-align: center; }
+        .header { color: #2196F3; }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <h1 class="header">Welcome to Tekton Pipeline Demo</h1>
+        <p>This application was deployed using Tekton Pipelines!</p>
+        <p>Version: 1.0.0</p>
+    </div>
+</body>
+</html>
+EOF
+
+# Create Dockerfile
+cat > Dockerfile << 'EOF'
+FROM nginx:alpine
+COPY index.html /usr/share/nginx/html/
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+EOF
+Subtask 2.2: Create Tekton Tasks
+Create the necessary Tekton Tasks for building and deploying the application.
+
+# Create tekton directory
+mkdir -p ~/tekton-lab/tekton
+cd ~/tekton-lab/tekton
+
+# Create build task
+cat > build-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-docker-image
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to build
+      type: string
+    - name: dockerfile-path
+      description: Path to Dockerfile
+      type: string
+      default: "./Dockerfile"
+  workspaces:
+    - name: source
+      description: The workspace containing the source code
+  steps:
+    - name: build-and-push
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=$(params.dockerfile-path)
+        - --context=$(workspaces.source.path)
+        - --destination=$(params.image-name)
+        - --cache=true
+        - --skip-tls-verify
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      emptyDir: {}
+EOF
+
+# Create deploy task
+cat > deploy-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-to-kubernetes
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to deploy
+      type: string
+    - name: app-name
+      description: Name of the application
+      type: string
+    - name: namespace
+      description: Kubernetes namespace
+      type: string
+      default: default
+  steps:
+    - name: deploy
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create deployment
+        kubectl create deployment $(params.app-name) \
+          --image=$(params.image-name) \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Create service
+        kubectl expose deployment $(params.app-name) \
+          --port=80 \
+          --target-port=80 \
+          --type=NodePort \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        # Wait for deployment to be ready
+        kubectl rollout status deployment/$(params.app-name) \
+          --namespace=$(params.namespace) \
+          --timeout=300s
+EOF
+
+# Apply the tasks
+kubectl apply -f build-task.yaml
+kubectl apply -f deploy-task.yaml
+Subtask 2.3: Create a Tekton Pipeline
+Create a pipeline that combines the build and deploy tasks.
+
+# Create pipeline definition
+cat > pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: build-and-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-demo-app
+    - name: image-name
+      description: Name of the image to build and deploy
+      type: string
+      default: tekton-demo:latest
+    - name: git-url
+      description: Git repository URL
+      type: string
+    - name: git-revision
+      description: Git revision to checkout
+      type: string
+      default: main
+  workspaces:
+    - name: shared-data
+      description: Workspace for sharing data between tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+        kind: ClusterTask
+      workspaces:
+        - name: output
+          workspace: shared-data
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+    - name: build-image
+      taskRef:
+        name: build-docker-image
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+      params:
+        - name: image-name
+          value: $(params.image-name)
+    - name: deploy-app
+      taskRef:
+        name: deploy-to-kubernetes
+      runAfter:
+        - build-image
+      params:
+        - name: image-name
+          value: $(params.image-name)
+        - name: app-name
+          value: $(params.app-name)
+EOF
+
+# Apply the pipeline
+kubectl apply -f pipeline.yaml
+Subtask 2.4: Create a Simple Build and Deploy Pipeline
+Since we're working locally, let's create a simplified version that works with local files.
+
+# Create a simple build task for local files
+cat > simple-build-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: simple-build
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+  steps:
+    - name: create-image
+      image: docker:dind
+      script: |
+        #!/bin/sh
+        set -e
+        
+        # Create a simple deployment manifest
+        cat > /tmp/deployment.yaml << 'DEPLOY_EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $(params.app-name)
+          labels:
+            app: $(params.app-name)
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: $(params.app-name)
+          template:
+            metadata:
+              labels:
+                app: $(params.app-name)
+            spec:
+              containers:
+              - name: $(params.app-name)
+                image: nginx:alpine
+                ports:
+                - containerPort: 80
+                resources:
+                  requests:
+                    memory: "64Mi"
+                    cpu: "250m"
+                  limits:
+                    memory: "128Mi"
+                    cpu: "500m"
+                livenessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 30
+                  periodSeconds: 10
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 5
+                  periodSeconds: 5
+        DEPLOY_EOF
+        
+        echo "Build completed successfully"
+      volumeMounts:
+        - name: shared-data
+          mountPath: /tmp
+  volumes:
+    - name: shared-data
+      emptyDir: {}
+EOF
+
+# Create simple deploy task
+cat > simple-deploy-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: simple-deploy
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+  steps:
+    - name: deploy
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create deployment
+        kubectl create deployment $(params.app-name) \
+          --image=nginx:alpine \
+          --replicas=2 \
+          --dry-run=client -o yaml > /tmp/deployment.yaml
+        
+        # Add resource limits and health checks
+        cat > /tmp/deployment.yaml << 'DEPLOY_EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $(params.app-name)
+          labels:
+            app: $(params.app-name)
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: $(params.app-name)
+          template:
+            metadata:
+              labels:
+                app: $(params.app-name)
+            spec:
+              containers:
+              - name: $(params.app-name)
+                image: nginx:alpine
+                ports:
+                - containerPort: 80
+                resources:
+                  requests:
+                    memory: "64Mi"
+                    cpu: "250m"
+                  limits:
+                    memory: "128Mi"
+                    cpu: "500m"
+                livenessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 30
+                  periodSeconds: 10
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 5
+                  periodSeconds: 5
+        DEPLOY_EOF
+        
+        # Apply deployment
+        kubectl apply -f /tmp/deployment.yaml
+        
+        # Create service
+        kubectl expose deployment $(params.app-name) \
+          --port=80 \
+          --target-port=80 \
+          --type=NodePort \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        echo "Deployment completed successfully"
+EOF
+
+# Apply the simple tasks
+kubectl apply -f simple-build-task.yaml
+kubectl apply -f simple-deploy-task.yaml
+Subtask 2.5: Create a Simple Pipeline
+Create a simplified pipeline for our local environment.
+
+# Create simple pipeline
+cat > simple-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: simple-build-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-demo-app
+  tasks:
+    - name: build-app
+      taskRef:
+        name: simple-build
+      params:
+        - name: app-name
+          value: $(params.app-name)
+    - name: deploy-app
+      taskRef:
+        name: simple-deploy
+      runAfter:
+        - build-app
+      params:
+        - name: app-name
+          value: $(params.app-name)
+EOF
+
+# Apply the simple pipeline
+kubectl apply -f simple-pipeline.yaml
+Task 3: Set Up Deployment Scaling and Health Checks
+Subtask 3.1: Create Enhanced Deployment with Scaling
+Create a more comprehensive deployment configuration with scaling capabilities.
+
+# Create enhanced deployment task
+cat > enhanced-deploy-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: enhanced-deploy
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+    - name: replicas
+      description: Number of replicas
+      type: string
+      default: "3"
+    - name: cpu-request
+      description: CPU request
+      type: string
+      default: "100m"
+    - name: memory-request
+      description: Memory request
+      type: string
+      default: "128Mi"
+    - name: cpu-limit
+      description: CPU limit
+      type: string
+      default: "500m"
+    - name: memory-limit
+      description: Memory limit
+      type: string
+      default: "256Mi"
+  steps:
+    - name: create-deployment
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create enhanced deployment with scaling and health checks
+        cat > /tmp/enhanced-deployment.yaml << 'DEPLOY_EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $(params.app-name)
+          labels:
+            app: $(params.app-name)
+        spec:
+          replicas: $(params.replicas)
+          strategy:
+            type: RollingUpdate
+            rollingUpdate:
+              maxUnavailable: 1
+              maxSurge: 1
+          selector:
+            matchLabels:
+              app: $(params.app-name)
+          template:
+            metadata:
+              labels:
+                app: $(params.app-name)
+            spec:
+              containers:
+              - name: $(params.app-name)
+                image: nginx:alpine
+                ports:
+                - containerPort: 80
+                  name: http
+                resources:
+                  requests:
+                    memory: "$(params.memory-request)"
+                    cpu: "$(params.cpu-request)"
+                  limits:
+                    memory: "$(params.memory-limit)"
+                    cpu: "$(params.cpu-limit)"
+                livenessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 30
+                  periodSeconds: 10
+                  timeoutSeconds: 5
+                  failureThreshold: 3
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 5
+                  periodSeconds: 5
+                  timeoutSeconds: 3
+                  failureThreshold: 3
+                env:
+                - name: APP_VERSION
+                  value: "1.0.0"
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $(params.app-name)-service
+          labels:
+            app: $(params.app-name)
+        spec:
+          type: NodePort
+          ports:
+          - port: 80
+            targetPort: 80
+            protocol: TCP
+            name: http
+          selector:
+            app: $(params.app-name)
+        ---
+        apiVersion: autoscaling/v2
+        kind: HorizontalPodAutoscaler
+        metadata:
+          name: $(params.app-name)-hpa
+        spec:
+          scaleTargetRef:
+            apiVersion: apps/v1
+            kind: Deployment
+            name: $(params.app-name)
+          minReplicas: 2
+          maxReplicas: 10
+          metrics:
+          - type: Resource
+            resource:
+              name: cpu
+              target:
+                type: Utilization
+                averageUtilization: 70
+          - type: Resource
+            resource:
+              name: memory
+              target:
+                type: Utilization
+                averageUtilization: 80
+        DEPLOY_EOF
+        
+        # Apply the enhanced deployment
+        kubectl apply -f /tmp/enhanced-deployment.yaml
+        
+        # Wait for deployment to be ready
+        kubectl rollout status deployment/$(params.app-name) --timeout=300s
+        
+        echo "Enhanced deployment with scaling and health checks completed"
+EOF
+
+# Apply the enhanced deploy task
+kubectl apply -f enhanced-deploy-task.yaml
+Subtask 3.2: Create Pipeline with Enhanced Deployment
+Create a pipeline that uses the enhanced deployment.
+
+# Create enhanced pipeline
+cat > enhanced-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: enhanced-build-deploy-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: tekton-enhanced-app
+    - name: replicas
+      description: Number of replicas
+      type: string
+      default: "3"
+    - name: cpu-request
+      description: CPU request
+      type: string
+      default: "100m"
+    - name: memory-request
+      description: Memory request
+      type: string
+      default: "128Mi"
+    - name: cpu-limit
+      description: CPU limit
+      type: string
+      default: "500m"
+    - name: memory-limit
+      description: Memory limit
+      type: string
+      default: "256Mi"
+  tasks:
+    - name: build-app
+      taskRef:
+        name: simple-build
+      params:
+        - name: app-name
+          value: $(params.app-name)
+    - name: deploy-app
+      taskRef:
+        name: enhanced-deploy
+      runAfter:
+        - build-app
+      params:
+        - name: app-name
+          value: $(params.app-name)
+        - name: replicas
+          value: $(params.replicas)
+        - name: cpu-request
+          value: $(params.cpu-request)
+        - name: memory-request
+          value: $(params.memory-request)
+        - name: cpu-limit
+          value: $(params.cpu-limit)
+        - name: memory-limit
+          value: $(params.memory-limit)
+EOF
+
+# Apply the enhanced pipeline
+kubectl apply -f enhanced-pipeline.yaml
+Task 4: Monitor Deployment Progress
+Subtask 4.1: Install Tekton Dashboard
+Install the Tekton Dashboard for visual monitoring.
+
+# Install Tekton Dashboard
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/dashboard/latest/release.yaml
+
+# Wait for dashboard to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Create port-forward to access dashboard
+kubectl port-forward -n tekton-pipelines service/tekton-dashboard 9097:9097 &
+
+echo "Tekton Dashboard will be available at http://localhost:9097"
+Subtask 4.2: Run the Pipeline
+Execute the pipeline and monitor its progress.
+
+# Create a PipelineRun for the simple pipeline
+cat > simple-pipelinerun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: simple-build-deploy-run-$(date +%s)
+  generateName: simple-build-deploy-run-
+spec:
+  pipelineRef:
+    name: simple-build-deploy-pipeline
+  params:
+    - name: app-name
+      value: tekton-demo-app
+EOF
+
+# Run the simple pipeline
+kubectl apply -f simple-pipelinerun.yaml
+
+# Monitor the pipeline run
+echo "Monitoring pipeline execution..."
+tkn pipelinerun list
+
+# Get detailed logs (replace with actual pipelinerun name)
+PIPELINERUN_NAME=$(kubectl get pipelinerun -o jsonpath='{.items[0].metadata.name}')
+echo "Pipeline run name: $PIPELINERUN_NAME"
+
+# Follow logs
+tkn pipelinerun logs $PIPELINERUN_NAME -f
+Subtask 4.3: Run Enhanced Pipeline
+Execute the enhanced pipeline with scaling and health checks.
+
+# Create a PipelineRun for the enhanced pipeline
+cat > enhanced-pipelinerun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  generateName: enhanced-build-deploy-run-
+spec:
+  pipelineRef:
+    name: enhanced-build-deploy-pipeline
+  params:
+    - name: app-name
+      value: tekton-enhanced-app
+    - name: replicas
+      value: "3"
+    - name: cpu-request
+      value: "100m"
+    - name: memory-request
+      value: "128Mi"
+    - name: cpu-limit
+      value: "500m"
+    - name: memory-limit
+      value: "256Mi"
+EOF
+
+# Run the enhanced pipeline
+kubectl apply -f enhanced-pipelinerun.yaml
+
+# Monitor the enhanced pipeline run
+echo "Monitoring enhanced pipeline execution..."
+sleep 5
+ENHANCED_PIPELINERUN_NAME=$(kubectl get pipelinerun -o jsonpath='{.items[0].metadata.name}')
+echo "Enhanced pipeline run name: $ENHANCED_PIPELINERUN_NAME"
+
+# Follow logs
+tkn pipelinerun logs $ENHANCED_PIPELINERUN_NAME -f
+Subtask 4.4: Monitor Deployment Status
+Monitor the deployed applications and their health.
+
+# Check deployment status
+echo "Checking deployment status..."
+kubectl get deployments
+
+# Check pods status
+echo "Checking pods status..."
+kubectl get pods -l app=tekton-demo-app
+kubectl get pods -l app=tekton-enhanced-app
+
+# Check services
+echo "Checking services..."
+kubectl get services
+
+# Check HPA (for enhanced app)
+echo "Checking Horizontal Pod Autoscaler..."
+kubectl get hpa
+
+# Describe deployment for detailed information
+echo "Deployment details for tekton-enhanced-app:"
+kubectl describe deployment tekton-enhanced-app
+
+# Check rollout status
+echo "Checking rollout status..."
+kubectl rollout status deployment/tekton-enhanced-app
+Subtask 4.5: Test Application Scaling
+Test the scaling functionality of the deployed application.
+
+# Scale the deployment manually
+echo "Scaling deployment to 5 replicas..."
+kubectl scale deployment tekton-enhanced-app --replicas=5
+
+# Monitor scaling progress
+kubectl get pods -l app=tekton-enhanced-app -w &
+WATCH_PID=$!
+
+# Wait for scaling to complete
+sleep 30
+kill $WATCH_PID
+
+# Check final pod count
+echo "Final pod count:"
+kubectl get pods -l app=tekton-enhanced-app
+
+# Test service accessibility
+echo "Testing service accessibility..."
+SERVICE_PORT=$(kubectl get service tekton-enhanced-app-service -o jsonpath='{.spec.ports[0].nodePort}')
+MINIKUBE_IP=$(minikube ip)
+
+echo "Service accessible at: http://$MINIKUBE_IP:$SERVICE_PORT"
+
+# Test with curl (if available)
+if command -v curl &> /dev/null; then
+    echo "Testing HTTP response..."
+    curl -s http://$MINIKUBE_IP:$SERVICE_PORT | head -10
+fi
+Subtask 4.6: Monitor Pipeline History
+Review pipeline execution history and results.
+
+# List all pipeline runs
+echo "Pipeline run history:"
+tkn pipelinerun list
+
+# List all task runs
+echo "Task run history:"
+tkn taskrun list
+
+# Get pipeline run details
+echo "Pipeline run details:"
+for run in $(tkn pipelinerun list -o jsonpath='{.items[*].metadata.name}'); do
+    echo "=== Pipeline Run: $run ==="
+    tkn pipelinerun describe $run
+    echo ""
+done
+
+# Check pipeline run status
+echo "Pipeline run status summary:"
+kubectl get pipelinerun -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[0].reason,START:.status.startTime,COMPLETION:.status.completionTime
+Troubleshooting Tips
+Common Issues and Solutions
+Issue 1: Pipeline fails to start
+
+# Check if all required tasks exist
+kubectl get tasks
+
+# Check pipeline definition
+kubectl describe pipeline simple-build-deploy-pipeline
+
+# Check for resource constraints
+kubectl describe nodes
+Issue 2: Deployment fails
+
+# Check pod logs
+kubectl logs -l app=tekton-enhanced-app
+
+# Check deployment events
+kubectl describe deployment tekton-enhanced-app
+
+# Check resource availability
+kubectl top nodes
+kubectl top pods
+Issue 3: Service not accessible
+
+# Check service configuration
+kubectl describe service tekton-enhanced-app-service
+
+# Check if pods are ready
+kubectl get pods -l app=tekton-enhanced-app
+
+# Verify minikube tunnel (if needed)
+minikube service tekton-enhanced-app-service --url
+Issue 4: HPA not working
+
+# Check metrics server
+kubectl get pods -n kube-system | grep metrics-server
+
+# Enable metrics server if needed
+minikube addons enable metrics-server
+
+# Check HPA status
+kubectl describe hpa tekton-enhanced-app-hpa
+Verification and Testing
+Verify Pipeline Execution
+# Create verification script
+cat > verify-deployment.sh << 'EOF'
+#!/bin/bash
+
+echo "=== Tekton Pipeline Verification ==="
+
+# Check Tekton components
+echo "1. Checking Tekton components..."
+kubectl get pods -n tekton-pipelines
+
+# Check pipeline resources
+echo "2. Checking pipeline resources..."
+kubectl get pipelines
+kubectl get tasks
+
+# Check pipeline runs
+echo "3. Checking pipeline runs..."
+tkn pipelinerun list
+
+# Check deployed applications
+echo "4. Checking deployed applications..."
+kubectl get deployments
+kubectl get services
+kubectl get hpa
+
+# Check application health
+echo "5. Checking application health..."
+kubectl get pods -l app=tekton-enhanced-app
+
+# Test service connectivity
+echo "6. Testing service connectivity..."
+SERVICE_PORT=$(kubectl get service tekton-enhanced-app-service -o jsonpath='{.spec.ports[0].nodePort}' 2>/dev/null)
+MINIKUBE_IP=$(minikube ip 2>/dev/null)
+
+if [ ! -z "$SERVICE_PORT" ] && [ ! -z "$MINIKUBE_IP" ]; then
+    echo "Service URL: http://$MINIKUBE_IP:$SERVICE_PORT"
+    if command -v curl &> /dev/null; then
+        echo "HTTP Response:"
+        curl -s -o /dev/null -w "%{http_code}" http://$MINIKUBE_IP:$SERVICE_PORT
+        echo ""
+    fi
+else
+    echo "Service not found or not accessible"
+fi
+
+echo "=== Verification Complete ==="
+EOF
+
+# Make script executable and run
+chmod +x verify-deployment.sh
+./verify-deployment.sh
+Cleanup
+Clean Up Resources
+# Delete deployed applications
+kubectl delete deployment tekton-demo-app tekton-enhanced-app --ignore-not-found=true
+kubectl delete service tekton-demo-app-service tekton-enhanced-app-service --ignore-not-found=true
+kubectl delete hpa tekton-enhanced-app-hpa --ignore-not-found=true
+
+# Delete pipeline runs
+kubectl delete pipelinerun --all
+
+# Delete pipeline resources
+kubectl delete pipeline simple-build-deploy-pipeline enhanced-build-deploy-pipeline
+kubectl delete task simple-build simple-deploy enhanced-deploy build-docker-image deploy-to-kubernetes
+
+# Stop port forwarding
+pkill -f "kubectl port-forward"
+
+# Stop minikube (optional)
+# minikube stop
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Set up a complete CI/CD environment using Tekton Pipelines on Kubernetes, including Docker, kubectl, Minikube, and Tekton CLI installation
+Created and executed Tekton pipelines that automate the build and deployment process for applications
+Implemented advanced deployment features including resource limits, health checks, rolling updates, and horizontal pod autoscaling
+Monitored pipeline execution using both command-line tools and the Tekton Dashboard
+Tested scaling capabilities and verified application health and accessibility
+Key Concepts Learned:
+
+Tekton Tasks: Individual units of work that perform specific operations like building or deploying applications
+Tekton Pipelines: Orchestrated sequences of tasks that define complete CI/CD workflows
+PipelineRuns: Instances of pipeline execution with specific parameters and configurations
+Kubernetes Integration: How Tekton seamlessly integrates with Kubernetes for application deployment and management
+Health Checks: Implementation of liveness and readiness probes for application reliability
+Horizontal Pod Autoscaling: Automatic scaling based on CPU and memory utilization metrics
+Resource Management: Proper configuration of resource requests and limits for optimal performance
+Why This Matters:
+
+Tekton Pipelines provide a **cloud-native, Kubernetes-native CI/

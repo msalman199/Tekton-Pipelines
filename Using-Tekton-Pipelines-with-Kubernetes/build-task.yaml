@@ -1,0 +1,31 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-docker-image
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to build
+      type: string
+    - name: dockerfile-path
+      description: Path to Dockerfile
+      type: string
+      default: "./Dockerfile"
+  workspaces:
+    - name: source
+      description: The workspace containing the source code
+  steps:
+    - name: build-and-push
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=$(params.dockerfile-path)
+        - --context=$(workspaces.source.path)
+        - --destination=$(params.image-name)
+        - --cache=true
+        - --skip-tls-verify
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      emptyDir: {}

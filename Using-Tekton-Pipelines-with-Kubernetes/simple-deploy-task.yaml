@@ -1,0 +1,77 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: simple-deploy
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+  steps:
+    - name: deploy
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create deployment
+        kubectl create deployment $(params.app-name) \
+          --image=nginx:alpine \
+          --replicas=2 \
+          --dry-run=client -o yaml > /tmp/deployment.yaml
+        
+        # Add resource limits and health checks
+        cat > /tmp/deployment.yaml << 'DEPLOY_EOF'
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $(params.app-name)
+          labels:
+            app: $(params.app-name)
+        spec:
+          replicas: 2
+          selector:
+            matchLabels:
+              app: $(params.app-name)
+          template:
+            metadata:
+              labels:
+                app: $(params.app-name)
+            spec:
+              containers:
+              - name: $(params.app-name)
+                image: nginx:alpine
+                ports:
+                - containerPort: 80
+                resources:
+                  requests:
+                    memory: "64Mi"
+                    cpu: "250m"
+                  limits:
+                    memory: "128Mi"
+                    cpu: "500m"
+                livenessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 30
+                  periodSeconds: 10
+                readinessProbe:
+                  httpGet:
+                    path: /
+                    port: 80
+                  initialDelaySeconds: 5
+                  periodSeconds: 5
+        DEPLOY_EOF
+        
+        # Apply deployment
+        kubectl apply -f /tmp/deployment.yaml
+        
+        # Create service
+        kubectl expose deployment $(params.app-name) \
+          --port=80 \
+          --target-port=80 \
+          --type=NodePort \
+          --dry-run=client -o yaml | kubectl apply -f -
+        
+        echo "Deployment completed successfully"
