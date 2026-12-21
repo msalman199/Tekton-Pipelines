@@ -1,0 +1,310 @@
+Lab 1: Installing Tekton Pipelines
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand what Tekton Pipelines is and its role in CI/CD workflows
+Install and configure a Kubernetes cluster using Minikube
+Deploy Tekton Pipelines components on a Kubernetes cluster
+Verify the successful installation of Tekton Pipelines using kubectl commands
+Set up and validate the Tekton controller and webhook components
+Understand the core components of Tekton architecture
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with command-line interface operations
+Basic knowledge of YAML file structure
+Understanding of containerization concepts
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux environment. The provided machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Lab Overview
+Tekton Pipelines is a Kubernetes-native open-source framework for creating CI/CD systems. It provides a set of Custom Resource Definitions (CRDs) that allow you to define build, test, and deployment pipelines as code. Tekton runs on Kubernetes and is designed to be cloud-native, portable, and extensible.
+
+Task 1: Setting Up the Environment
+Subtask 1.1: Update System and Install Required Dependencies
+First, let's update the system and install the necessary tools.
+
+# Update the package manager
+sudo apt update && sudo apt upgrade -y
+
+# Install curl, wget, and other essential tools
+sudo apt install -y curl wget apt-transport-https ca-certificates gnupg lsb-release
+
+# Install Docker
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 1.2: Install kubectl
+kubectl is the command-line tool for interacting with Kubernetes clusters.
+
+# Download kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+# Make kubectl executable
+chmod +x kubectl
+
+# Move kubectl to system PATH
+sudo mv kubectl /usr/local/bin/
+
+# Verify kubectl installation
+kubectl version --client
+Subtask 1.3: Install Minikube
+Minikube allows us to run a single-node Kubernetes cluster locally.
+
+# Download Minikube
+curl -LO https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+
+# Install Minikube
+sudo install minikube-linux-amd64 /usr/local/bin/minikube
+
+# Verify Minikube installation
+minikube version
+Task 2: Deploy Kubernetes Cluster
+Subtask 2.1: Start Minikube Cluster
+# Start Minikube with Docker driver
+minikube start --driver=docker --memory=4096 --cpus=2
+
+# Verify cluster is running
+minikube status
+
+# Check cluster information
+kubectl cluster-info
+Subtask 2.2: Verify Kubernetes Installation
+# Check nodes in the cluster
+kubectl get nodes
+
+# Check system pods
+kubectl get pods -n kube-system
+
+# Verify kubectl can communicate with the cluster
+kubectl get namespaces
+Task 3: Deploy Tekton Pipelines on Kubernetes
+Subtask 3.1: Install Tekton Pipelines
+Tekton Pipelines consists of several components that need to be installed on the Kubernetes cluster.
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for the installation to complete
+echo "Waiting for Tekton Pipelines to be ready..."
+sleep 30
+Subtask 3.2: Verify Tekton Pipelines Installation
+# Check if tekton-pipelines namespace was created
+kubectl get namespaces
+
+# Check Tekton Pipelines pods
+kubectl get pods -n tekton-pipelines
+
+# Wait for all pods to be in Running state
+kubectl wait --for=condition=Ready pod --all -n tekton-pipelines --timeout=300s
+Subtask 3.3: Verify Tekton Custom Resource Definitions
+# List Tekton CRDs
+kubectl get crd | grep tekton
+
+# Check specific Tekton resources
+kubectl api-resources | grep tekton
+Task 4: Set Up and Verify Tekton Controller and Webhook
+Subtask 4.1: Examine Tekton Controller
+The Tekton Controller watches for Tekton resources and manages their lifecycle.
+
+# Check the Tekton controller deployment
+kubectl get deployment -n tekton-pipelines
+
+# Get detailed information about the controller
+kubectl describe deployment tekton-pipelines-controller -n tekton-pipelines
+
+# Check controller logs
+kubectl logs -l app=tekton-pipelines-controller -n tekton-pipelines --tail=20
+Subtask 4.2: Examine Tekton Webhook
+The Tekton Webhook validates and mutates Tekton resources when they are created or updated.
+
+# Check the Tekton webhook deployment
+kubectl get deployment tekton-pipelines-webhook -n tekton-pipelines
+
+# Get detailed information about the webhook
+kubectl describe deployment tekton-pipelines-webhook -n tekton-pipelines
+
+# Check webhook logs
+kubectl logs -l app=tekton-pipelines-webhook -n tekton-pipelines --tail=20
+Subtask 4.3: Verify Webhook Configuration
+# Check validating webhook configuration
+kubectl get validatingwebhookconfiguration | grep tekton
+
+# Check mutating webhook configuration
+kubectl get mutatingwebhookconfiguration | grep tekton
+
+# Get detailed webhook configuration
+kubectl describe validatingwebhookconfiguration validation.webhook.pipeline.tekton.dev
+Task 5: Test Tekton Installation with a Simple Pipeline
+Subtask 5.1: Create a Test Task
+Let's create a simple Tekton Task to verify our installation is working correctly.
+
+# Create a test directory
+mkdir -p ~/tekton-test
+cd ~/tekton-test
+
+# Create a simple hello-world task
+cat << 'EOF' > hello-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-world-task
+spec:
+  steps:
+    - name: hello
+      image: ubuntu
+      command:
+        - echo
+      args:
+        - "Hello World from Tekton!"
+    - name: system-info
+      image: ubuntu
+      command:
+        - /bin/bash
+      args:
+        - -c
+        - |
+          echo "Current date: $(date)"
+          echo "System information:"
+          uname -a
+EOF
+
+# Apply the task
+kubectl apply -f hello-task.yaml
+Subtask 5.2: Create and Run a TaskRun
+# Create a TaskRun to execute our task
+cat << 'EOF' > hello-taskrun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: hello-world-taskrun
+spec:
+  taskRef:
+    name: hello-world-task
+EOF
+
+# Apply the TaskRun
+kubectl apply -f hello-taskrun.yaml
+
+# Wait for the TaskRun to complete
+kubectl wait --for=condition=Succeeded taskrun hello-world-taskrun --timeout=300s
+Subtask 5.3: Verify Task Execution
+# Check TaskRun status
+kubectl get taskrun hello-world-taskrun
+
+# Get detailed TaskRun information
+kubectl describe taskrun hello-world-taskrun
+
+# Check the logs from our task execution
+kubectl logs -l tekton.dev/taskRun=hello-world-taskrun
+
+# List all pods created by Tekton
+kubectl get pods | grep hello-world-taskrun
+Task 6: Explore Tekton Components and Resources
+Subtask 6.1: Examine Tekton Resources
+# List all Tekton tasks
+kubectl get tasks
+
+# List all TaskRuns
+kubectl get taskruns
+
+# Check if there are any pipelines (should be empty for now)
+kubectl get pipelines
+
+# Check if there are any PipelineRuns (should be empty for now)
+kubectl get pipelineruns
+Subtask 6.2: Understanding Tekton Architecture
+# Get all services in tekton-pipelines namespace
+kubectl get services -n tekton-pipelines
+
+# Check ConfigMaps used by Tekton
+kubectl get configmaps -n tekton-pipelines
+
+# Check ServiceAccounts
+kubectl get serviceaccounts -n tekton-pipelines
+Troubleshooting Common Issues
+Issue 1: Pods Stuck in Pending State
+If Tekton pods are stuck in pending state:
+
+# Check node resources
+kubectl describe nodes
+
+# Check pod events
+kubectl describe pod -n tekton-pipelines
+
+# Restart Minikube if needed
+minikube stop
+minikube start --driver=docker --memory=4096 --cpus=2
+Issue 2: Webhook Not Ready
+If webhook validation fails:
+
+# Check webhook pod status
+kubectl get pods -n tekton-pipelines -l app=tekton-pipelines-webhook
+
+# Restart webhook deployment
+kubectl rollout restart deployment/tekton-pipelines-webhook -n tekton-pipelines
+
+# Wait for rollout to complete
+kubectl rollout status deployment/tekton-pipelines-webhook -n tekton-pipelines
+Issue 3: TaskRun Fails to Execute
+If TaskRun fails:
+
+# Check TaskRun events
+kubectl describe taskrun hello-world-taskrun
+
+# Check pod logs for the failed TaskRun
+kubectl logs -l tekton.dev/taskRun=hello-world-taskrun --previous
+
+# Delete and recreate the TaskRun
+kubectl delete taskrun hello-world-taskrun
+kubectl apply -f hello-taskrun.yaml
+Cleanup (Optional)
+If you want to clean up the resources created during this lab:
+
+# Delete test resources
+kubectl delete -f hello-taskrun.yaml
+kubectl delete -f hello-task.yaml
+
+# Remove test directory
+rm -rf ~/tekton-test
+
+# Stop Minikube (optional)
+minikube stop
+Lab Summary
+Congratulations! You have successfully completed Lab 1: Installing Tekton Pipelines. In this lab, you accomplished the following:
+
+Key Achievements:
+
+Environment Setup: Installed Docker, kubectl, and Minikube on a Linux machine
+Kubernetes Deployment: Successfully deployed a single-node Kubernetes cluster using Minikube
+Tekton Installation: Installed Tekton Pipelines on the Kubernetes cluster using the official release manifests
+Component Verification: Verified the installation of Tekton controller and webhook components
+Functional Testing: Created and executed a simple Tekton Task to validate the installation
+Architecture Understanding: Explored Tekton's core components and their relationships
+Why This Matters:
+
+Tekton Pipelines provides a cloud-native, Kubernetes-native approach to building CI/CD pipelines. Unlike traditional CI/CD tools, Tekton runs entirely on Kubernetes, making it:
+
+Portable: Runs consistently across different Kubernetes environments
+Scalable: Leverages Kubernetes' scaling capabilities
+Extensible: Uses Custom Resource Definitions for flexibility
+Secure: Benefits from Kubernetes' security model
+Next Steps:
+
+With Tekton Pipelines now installed and verified, you're ready to:
+
+Create more complex Tasks and Pipelines
+Implement real-world CI/CD workflows
+Integrate with source code repositories
+Set up automated triggers and webhooks
+This foundation will enable you to build robust, scalable CI/CD pipelines that follow cloud-native best practices and integrate seamlessly with your Kubernetes infrastructure.
