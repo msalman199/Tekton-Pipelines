@@ -1,0 +1,18 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-staging-deployment
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/staging-app.git"
+  - name: target-environment
+    value: "staging"
+  - name: build-type
+    value: "standard"
+  - name: test-suite
+    value: "integration"
+  - name: run-security-scan
+    value: "false"

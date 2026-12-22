@@ -1,0 +1,16 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: main-admin-commit
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "main"
+  - name: commit-message
+    value: "Release version 2.1.0"
+  - name: author-email
+    value: "admin@company.com"
+  - name: file-changes
+    value: "2"

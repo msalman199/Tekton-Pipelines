@@ -1,0 +1,33 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-app
+spec:
+  params:
+  - name: source-url
+    type: string
+  - name: build-type
+    type: string
+    default: "standard"
+  results:
+  - name: build-status
+    description: Status of the build
+  steps:
+  - name: build
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Building application from $(params.source-url)"
+      echo "Build type: $(params.build-type)"
+      
+      # Simulate build process
+      if [ "$(params.build-type)" = "fast" ]; then
+        echo "Performing fast build..."
+        sleep 2
+      else
+        echo "Performing standard build..."
+        sleep 5
+      fi
+      
+      echo "Build completed successfully"
+      echo -n "success" | tee $(results.build-status.path)

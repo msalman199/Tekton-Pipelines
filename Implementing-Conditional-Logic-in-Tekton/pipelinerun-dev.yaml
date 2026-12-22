@@ -1,0 +1,18 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-dev-deployment
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/dev-app.git"
+  - name: target-environment
+    value: "dev"
+  - name: build-type
+    value: "fast"
+  - name: test-suite
+    value: "unit"
+  - name: run-security-scan
+    value: "false"

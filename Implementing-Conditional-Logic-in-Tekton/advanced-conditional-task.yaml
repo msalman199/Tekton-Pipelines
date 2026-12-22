@@ -1,0 +1,78 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: advanced-conditional
+spec:
+  params:
+  - name: branch-name
+    type: string
+  - name: commit-message
+    type: string
+  - name: author-email
+    type: string
+  - name: file-changes
+    type: string
+    default: "0"
+  steps:
+  - name: validate-branch
+    image: alpine:latest
+    when:
+    - input: "$(params.branch-name)"
+      operator: notin
+      values: ["main", "master", "develop"]
+    script: |
+      #!/bin/sh
+      echo "Feature branch detected: $(params.branch-name)"
+      echo "Running feature branch validations"
+  
+  - name: check-hotfix
+    image: alpine:latest
+    when:
+    - input: "$(params.branch-name)"
+      operator: in
+      values: ["hotfix/*", "fix/*"]
+    - input: "$(params.commit-message)"
+      operator: in
+      values: ["*urgent*", "*critical*", "*hotfix*"]
+    script: |
+      #!/bin/sh
+      echo "Hotfix detected in branch: $(params.branch-name)"
+      echo "Commit message: $(params.commit-message)"
+      echo "Expedited processing enabled"
+  
+  - name: security-review
+    image: alpine:latest
+    when:
+    - input: "$(params.author-email)"
+      operator: notin
+      values: ["*@company.com", "*@trusted-partner.com"]
+    script: |
+      #!/bin/sh
+      echo "External contributor detected: $(params.author-email)"
+      echo "Additional security review required"
+  
+  - name: large-change-review
+    image: alpine:latest
+    when:
+    - input: "$(params.file-changes)"
+      operator: notin
+      values: ["0", "1", "2", "3", "4", "5"]
+    script: |
+      #!/bin/sh
+      echo "Large change detected: $(params.file-changes) files modified"
+      echo "Architecture review recommended"
+  
+  - name: main-branch-protection
+    image: alpine:latest
+    when:
+    - input: "$(params.branch-name)"
+      operator: in
+      values: ["main", "master"]
+    - input: "$(params.author-email)"
+      operator: in
+      values: ["*@company.com"]
+    script: |
+      #!/bin/sh
+      echo "Direct commit to main branch by: $(params.author-email)"
+      echo "Verifying admin privileges..."
+      echo "Main branch commit approved"

@@ -1,0 +1,16 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: feature-internal-dev
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "feature/new-ui"
+  - name: commit-message
+    value: "Add new user interface components"
+  - name: author-email
+    value: "developer@company.com"
+  - name: file-changes
+    value: "3"

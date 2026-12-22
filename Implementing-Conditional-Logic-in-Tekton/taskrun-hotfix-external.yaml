@@ -1,0 +1,16 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: hotfix-external-dev
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "hotfix/critical-security-fix"
+  - name: commit-message
+    value: "urgent security patch for vulnerability"
+  - name: author-email
+    value: "contributor@external.com"
+  - name: file-changes
+    value: "15"

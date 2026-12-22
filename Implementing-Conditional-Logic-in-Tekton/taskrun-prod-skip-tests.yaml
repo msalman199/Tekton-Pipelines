@@ -1,0 +1,12 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: conditional-prod-skip-tests
+spec:
+  taskRef:
+    name: conditional-task
+  params:
+  - name: environment
+    value: "prod"
+  - name: skip-tests
+    value: "true"

@@ -1,0 +1,36 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-app
+spec:
+  params:
+  - name: test-suite
+    type: string
+    default: "unit"
+  results:
+  - name: test-result
+    description: Result of tests
+  steps:
+  - name: run-tests
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running $(params.test-suite) tests"
+      
+      case "$(params.test-suite)" in
+        "unit")
+          echo "Running unit tests..."
+          sleep 3
+          ;;
+        "integration")
+          echo "Running integration tests..."
+          sleep 8
+          ;;
+        "e2e")
+          echo "Running end-to-end tests..."
+          sleep 12
+          ;;
+      esac
+      
+      echo "All tests passed"
+      echo -n "passed" | tee $(results.test-result.path)

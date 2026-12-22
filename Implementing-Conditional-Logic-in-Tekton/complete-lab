@@ -1,0 +1,935 @@
+Lab 9: Implementing Conditional Logic in Tekton
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand and implement conditional logic in Tekton pipelines
+Use parameters and conditions to control task execution flow
+Create dynamic workflows that adapt based on input values
+Test pipeline behavior with different conditional scenarios
+Implement when expressions for fine-grained control over task execution
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, namespaces)
+Familiarity with YAML syntax and structure
+Previous experience with Tekton Tasks and Pipelines (Labs 1-8)
+Basic knowledge of Linux command line operations
+Understanding of Git version control concepts
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Task 1: Environment Setup and Tool Installation
+Subtask 1.1: Install Required Tools
+First, let's install all the necessary tools on your Linux machine.
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install curl and wget
+sudo apt install -y curl wget
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# Install kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Install Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+Subtask 1.2: Create Kubernetes Cluster
+# Create a kind cluster configuration
+cat << EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: 30080
+    hostPort: 30080
+    protocol: TCP
+EOF
+
+# Create the cluster
+kind create cluster --config=kind-config.yaml --name=tekton-lab
+
+# Verify cluster is running
+kubectl cluster-info --context kind-tekton-lab
+Subtask 1.3: Install Tekton Pipelines
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=ready pod --all -n tekton-pipelines --timeout=300s
+
+# Verify installation
+kubectl get pods -n tekton-pipelines
+Task 2: Understanding Conditional Logic in Tekton
+Subtask 2.1: Create Basic Conditional Task
+Let's start by creating a simple task that demonstrates conditional behavior.
+
+# Create a directory for our lab files
+mkdir -p ~/tekton-conditional-lab
+cd ~/tekton-conditional-lab
+
+# Create a conditional task
+cat << EOF > conditional-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: conditional-task
+spec:
+  params:
+  - name: environment
+    type: string
+    description: Target environment (dev, staging, prod)
+  - name: skip-tests
+    type: string
+    default: "false"
+    description: Whether to skip tests
+  steps:
+  - name: setup
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Setting up for environment: \$(params.environment)"
+      echo "Skip tests flag: \$(params.skip-tests)"
+  - name: run-tests
+    image: alpine:latest
+    when:
+    - input: "\$(params.skip-tests)"
+      operator: in
+      values: ["false"]
+    script: |
+      #!/bin/sh
+      echo "Running tests for \$(params.environment) environment"
+      sleep 2
+      echo "Tests completed successfully"
+  - name: deploy-dev
+    image: alpine:latest
+    when:
+    - input: "\$(params.environment)"
+      operator: in
+      values: ["dev"]
+    script: |
+      #!/bin/sh
+      echo "Deploying to development environment"
+      echo "Development deployment completed"
+  - name: deploy-prod
+    image: alpine:latest
+    when:
+    - input: "\$(params.environment)"
+      operator: in
+      values: ["prod"]
+    - input: "\$(params.skip-tests)"
+      operator: in
+      values: ["false"]
+    script: |
+      #!/bin/sh
+      echo "Deploying to production environment"
+      echo "Production deployment requires tests to pass"
+      echo "Production deployment completed"
+EOF
+
+# Apply the task
+kubectl apply -f conditional-task.yaml
+Subtask 2.2: Create TaskRuns to Test Conditions
+# Test 1: Development environment with tests
+cat << EOF > taskrun-dev-with-tests.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: conditional-dev-with-tests
+spec:
+  taskRef:
+    name: conditional-task
+  params:
+  - name: environment
+    value: "dev"
+  - name: skip-tests
+    value: "false"
+EOF
+
+kubectl apply -f taskrun-dev-with-tests.yaml
+
+# Wait for completion and check results
+sleep 10
+tkn taskrun describe conditional-dev-with-tests
+# Test 2: Production environment with tests skipped (should fail prod deployment)
+cat << EOF > taskrun-prod-skip-tests.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: conditional-prod-skip-tests
+spec:
+  taskRef:
+    name: conditional-task
+  params:
+  - name: environment
+    value: "prod"
+  - name: skip-tests
+    value: "true"
+EOF
+
+kubectl apply -f taskrun-prod-skip-tests.yaml
+
+# Wait and check results
+sleep 10
+tkn taskrun describe conditional-prod-skip-tests
+# Test 3: Production environment with tests
+cat << EOF > taskrun-prod-with-tests.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: conditional-prod-with-tests
+spec:
+  taskRef:
+    name: conditional-task
+  params:
+  - name: environment
+    value: "prod"
+  - name: skip-tests
+    value: "false"
+EOF
+
+kubectl apply -f taskrun-prod-with-tests.yaml
+
+# Wait and check results
+sleep 10
+tkn taskrun describe conditional-prod-with-tests
+Task 3: Implementing Pipeline-Level Conditional Logic
+Subtask 3.1: Create Tasks for Pipeline
+# Create a build task
+cat << EOF > build-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-app
+spec:
+  params:
+  - name: source-url
+    type: string
+  - name: build-type
+    type: string
+    default: "standard"
+  results:
+  - name: build-status
+    description: Status of the build
+  steps:
+  - name: build
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Building application from \$(params.source-url)"
+      echo "Build type: \$(params.build-type)"
+      
+      # Simulate build process
+      if [ "\$(params.build-type)" = "fast" ]; then
+        echo "Performing fast build..."
+        sleep 2
+      else
+        echo "Performing standard build..."
+        sleep 5
+      fi
+      
+      echo "Build completed successfully"
+      echo -n "success" | tee \$(results.build-status.path)
+EOF
+
+kubectl apply -f build-task.yaml
+# Create a test task
+cat << EOF > test-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-app
+spec:
+  params:
+  - name: test-suite
+    type: string
+    default: "unit"
+  results:
+  - name: test-result
+    description: Result of tests
+  steps:
+  - name: run-tests
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running \$(params.test-suite) tests"
+      
+      case "\$(params.test-suite)" in
+        "unit")
+          echo "Running unit tests..."
+          sleep 3
+          ;;
+        "integration")
+          echo "Running integration tests..."
+          sleep 8
+          ;;
+        "e2e")
+          echo "Running end-to-end tests..."
+          sleep 12
+          ;;
+      esac
+      
+      echo "All tests passed"
+      echo -n "passed" | tee \$(results.test-result.path)
+EOF
+
+kubectl apply -f test-task.yaml
+# Create a security scan task
+cat << EOF > security-scan-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: security-scan
+spec:
+  results:
+  - name: scan-result
+    description: Security scan result
+  steps:
+  - name: scan
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running security vulnerability scan..."
+      sleep 4
+      echo "Security scan completed - no critical vulnerabilities found"
+      echo -n "clean" | tee \$(results.scan-result.path)
+EOF
+
+kubectl apply -f security-scan-task.yaml
+# Create a deploy task
+cat << EOF > deploy-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-app
+spec:
+  params:
+  - name: environment
+    type: string
+  - name: build-status
+    type: string
+  - name: test-result
+    type: string
+  - name: security-status
+    type: string
+    default: "not-required"
+  steps:
+  - name: deploy
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Deploying to \$(params.environment) environment"
+      echo "Build status: \$(params.build-status)"
+      echo "Test result: \$(params.test-result)"
+      echo "Security status: \$(params.security-status)"
+      
+      # Validate prerequisites
+      if [ "\$(params.build-status)" != "success" ]; then
+        echo "ERROR: Build must be successful before deployment"
+        exit 1
+      fi
+      
+      if [ "\$(params.test-result)" != "passed" ]; then
+        echo "ERROR: Tests must pass before deployment"
+        exit 1
+      fi
+      
+      if [ "\$(params.environment)" = "prod" ] && [ "\$(params.security-status)" != "clean" ]; then
+        echo "ERROR: Security scan must be clean for production deployment"
+        exit 1
+      fi
+      
+      echo "All prerequisites met - deploying application"
+      sleep 3
+      echo "Deployment to \$(params.environment) completed successfully"
+EOF
+
+kubectl apply -f deploy-task.yaml
+Subtask 3.2: Create Conditional Pipeline
+# Create a comprehensive conditional pipeline
+cat << EOF > conditional-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-ci-cd
+spec:
+  params:
+  - name: source-url
+    type: string
+    default: "https://github.com/example/app.git"
+  - name: target-environment
+    type: string
+    default: "dev"
+  - name: build-type
+    type: string
+    default: "standard"
+  - name: run-security-scan
+    type: string
+    default: "false"
+  - name: test-suite
+    type: string
+    default: "unit"
+  
+  tasks:
+  - name: build
+    taskRef:
+      name: build-app
+    params:
+    - name: source-url
+      value: \$(params.source-url)
+    - name: build-type
+      value: \$(params.build-type)
+  
+  - name: unit-tests
+    taskRef:
+      name: test-app
+    runAfter:
+    - build
+    when:
+    - input: "\$(params.test-suite)"
+      operator: in
+      values: ["unit", "integration", "e2e"]
+    params:
+    - name: test-suite
+      value: \$(params.test-suite)
+  
+  - name: security-scan
+    taskRef:
+      name: security-scan
+    runAfter:
+    - build
+    when:
+    - input: "\$(params.run-security-scan)"
+      operator: in
+      values: ["true"]
+  
+  - name: deploy-dev
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    when:
+    - input: "\$(params.target-environment)"
+      operator: in
+      values: ["dev"]
+    params:
+    - name: environment
+      value: "dev"
+    - name: build-status
+      value: \$(tasks.build.results.build-status)
+    - name: test-result
+      value: \$(tasks.unit-tests.results.test-result)
+  
+  - name: deploy-staging
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    when:
+    - input: "\$(params.target-environment)"
+      operator: in
+      values: ["staging"]
+    params:
+    - name: environment
+      value: "staging"
+    - name: build-status
+      value: \$(tasks.build.results.build-status)
+    - name: test-result
+      value: \$(tasks.unit-tests.results.test-result)
+  
+  - name: deploy-prod
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    - security-scan
+    when:
+    - input: "\$(params.target-environment)"
+      operator: in
+      values: ["prod"]
+    - input: "\$(params.run-security-scan)"
+      operator: in
+      values: ["true"]
+    params:
+    - name: environment
+      value: "prod"
+    - name: build-status
+      value: \$(tasks.build.results.build-status)
+    - name: test-result
+      value: \$(tasks.unit-tests.results.test-result)
+    - name: security-status
+      value: \$(tasks.security-scan.results.scan-result)
+EOF
+
+kubectl apply -f conditional-pipeline.yaml
+Task 4: Testing Different Conditional Scenarios
+Subtask 4.1: Test Development Deployment
+# Test development deployment with unit tests
+cat << EOF > pipelinerun-dev.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-dev-deployment
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/dev-app.git"
+  - name: target-environment
+    value: "dev"
+  - name: build-type
+    value: "fast"
+  - name: test-suite
+    value: "unit"
+  - name: run-security-scan
+    value: "false"
+EOF
+
+kubectl apply -f pipelinerun-dev.yaml
+
+# Monitor the pipeline run
+tkn pipelinerun logs conditional-dev-deployment -f
+Subtask 4.2: Test Staging Deployment
+# Test staging deployment with integration tests
+cat << EOF > pipelinerun-staging.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-staging-deployment
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/staging-app.git"
+  - name: target-environment
+    value: "staging"
+  - name: build-type
+    value: "standard"
+  - name: test-suite
+    value: "integration"
+  - name: run-security-scan
+    value: "false"
+EOF
+
+kubectl apply -f pipelinerun-staging.yaml
+
+# Monitor the pipeline run
+sleep 5
+tkn pipelinerun describe conditional-staging-deployment
+Subtask 4.3: Test Production Deployment
+# Test production deployment with security scan
+cat << EOF > pipelinerun-prod.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-prod-deployment
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/prod-app.git"
+  - name: target-environment
+    value: "prod"
+  - name: build-type
+    value: "standard"
+  - name: test-suite
+    value: "e2e"
+  - name: run-security-scan
+    value: "true"
+EOF
+
+kubectl apply -f pipelinerun-prod.yaml
+
+# Monitor the pipeline run
+tkn pipelinerun logs conditional-prod-deployment -f
+Subtask 4.4: Test Failed Production Deployment
+# Test production deployment without security scan (should fail)
+cat << EOF > pipelinerun-prod-fail.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-prod-fail
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/prod-app.git"
+  - name: target-environment
+    value: "prod"
+  - name: build-type
+    value: "standard"
+  - name: test-suite
+    value: "unit"
+  - name: run-security-scan
+    value: "false"
+EOF
+
+kubectl apply -f pipelinerun-prod-fail.yaml
+
+# Wait and check why it didn't run the production deployment
+sleep 10
+tkn pipelinerun describe conditional-prod-fail
+Task 5: Advanced Conditional Logic with Complex Expressions
+Subtask 5.1: Create Advanced Conditional Task
+# Create a task with complex conditional logic
+cat << EOF > advanced-conditional-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: advanced-conditional
+spec:
+  params:
+  - name: branch-name
+    type: string
+  - name: commit-message
+    type: string
+  - name: author-email
+    type: string
+  - name: file-changes
+    type: string
+    default: "0"
+  steps:
+  - name: validate-branch
+    image: alpine:latest
+    when:
+    - input: "\$(params.branch-name)"
+      operator: notin
+      values: ["main", "master", "develop"]
+    script: |
+      #!/bin/sh
+      echo "Feature branch detected: \$(params.branch-name)"
+      echo "Running feature branch validations"
+  
+  - name: check-hotfix
+    image: alpine:latest
+    when:
+    - input: "\$(params.branch-name)"
+      operator: in
+      values: ["hotfix/*", "fix/*"]
+    - input: "\$(params.commit-message)"
+      operator: in
+      values: ["*urgent*", "*critical*", "*hotfix*"]
+    script: |
+      #!/bin/sh
+      echo "Hotfix detected in branch: \$(params.branch-name)"
+      echo "Commit message: \$(params.commit-message)"
+      echo "Expedited processing enabled"
+  
+  - name: security-review
+    image: alpine:latest
+    when:
+    - input: "\$(params.author-email)"
+      operator: notin
+      values: ["*@company.com", "*@trusted-partner.com"]
+    script: |
+      #!/bin/sh
+      echo "External contributor detected: \$(params.author-email)"
+      echo "Additional security review required"
+  
+  - name: large-change-review
+    image: alpine:latest
+    when:
+    - input: "\$(params.file-changes)"
+      operator: notin
+      values: ["0", "1", "2", "3", "4", "5"]
+    script: |
+      #!/bin/sh
+      echo "Large change detected: \$(params.file-changes) files modified"
+      echo "Architecture review recommended"
+  
+  - name: main-branch-protection
+    image: alpine:latest
+    when:
+    - input: "\$(params.branch-name)"
+      operator: in
+      values: ["main", "master"]
+    - input: "\$(params.author-email)"
+      operator: in
+      values: ["*@company.com"]
+    script: |
+      #!/bin/sh
+      echo "Direct commit to main branch by: \$(params.author-email)"
+      echo "Verifying admin privileges..."
+      echo "Main branch commit approved"
+EOF
+
+kubectl apply -f advanced-conditional-task.yaml
+Subtask 5.2: Test Advanced Conditions
+# Test 1: Feature branch by internal developer
+cat << EOF > taskrun-feature-internal.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: feature-internal-dev
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "feature/new-ui"
+  - name: commit-message
+    value: "Add new user interface components"
+  - name: author-email
+    value: "developer@company.com"
+  - name: file-changes
+    value: "3"
+EOF
+
+kubectl apply -f taskrun-feature-internal.yaml
+sleep 10
+tkn taskrun describe feature-internal-dev
+# Test 2: Hotfix by external contributor
+cat << EOF > taskrun-hotfix-external.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: hotfix-external-dev
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "hotfix/critical-security-fix"
+  - name: commit-message
+    value: "urgent security patch for vulnerability"
+  - name: author-email
+    value: "contributor@external.com"
+  - name: file-changes
+    value: "15"
+EOF
+
+kubectl apply -f taskrun-hotfix-external.yaml
+sleep 10
+tkn taskrun describe hotfix-external-dev
+# Test 3: Main branch commit by admin
+cat << EOF > taskrun-main-admin.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: main-admin-commit
+spec:
+  taskRef:
+    name: advanced-conditional
+  params:
+  - name: branch-name
+    value: "main"
+  - name: commit-message
+    value: "Release version 2.1.0"
+  - name: author-email
+    value: "admin@company.com"
+  - name: file-changes
+    value: "2"
+EOF
+
+kubectl apply -f taskrun-main-admin.yaml
+sleep 10
+tkn taskrun describe main-admin-commit
+Task 6: Verification and Analysis
+Subtask 6.1: Analyze Pipeline Execution Patterns
+# List all pipeline runs and their status
+echo "=== Pipeline Runs Summary ==="
+tkn pipelinerun list
+
+echo -e "\n=== Task Runs Summary ==="
+tkn taskrun list
+
+# Get detailed information about conditional execution
+echo -e "\n=== Conditional Dev Deployment Details ==="
+kubectl get pipelinerun conditional-dev-deployment -o yaml | grep -A 10 -B 5 "when\|condition"
+
+echo -e "\n=== Conditional Prod Deployment Details ==="
+kubectl get pipelinerun conditional-prod-deployment -o yaml | grep -A 10 -B 5 "when\|condition"
+Subtask 6.2: Examine Task Execution Logs
+# Create a script to analyze conditional execution
+cat << EOF > analyze-conditions.sh
+#!/bin/bash
+
+echo "=== Analyzing Conditional Logic Execution ==="
+echo
+
+# Function to check task execution
+check_task_execution() {
+    local pipelinerun=\$1
+    local taskname=\$2
+    
+    echo "Checking \$taskname in \$pipelinerun:"
+    
+    # Check if task was executed
+    if kubectl get taskrun -l tekton.dev/pipelineRun=\$pipelinerun,tekton.dev/pipelineTask=\$taskname &>/dev/null; then
+        echo "  ✓ Task \$taskname was executed"
+        local status=\$(kubectl get taskrun -l tekton.dev/pipelineRun=\$pipelinerun,tekton.dev/pipelineTask=\$taskname -o jsonpath='{.items[0].status.conditions[0].status}')
+        echo "  Status: \$status"
+    else
+        echo "  ✗ Task \$taskname was skipped (conditions not met)"
+    fi
+    echo
+}
+
+# Analyze different pipeline runs
+echo "=== Development Pipeline Analysis ==="
+check_task_execution "conditional-dev-deployment" "deploy-dev"
+check_task_execution "conditional-dev-deployment" "deploy-staging"
+check_task_execution "conditional-dev-deployment" "deploy-prod"
+check_task_execution "conditional-dev-deployment" "security-scan"
+
+echo "=== Production Pipeline Analysis ==="
+check_task_execution "conditional-prod-deployment" "deploy-dev"
+check_task_execution "conditional-prod-deployment" "deploy-staging"
+check_task_execution "conditional-prod-deployment" "deploy-prod"
+check_task_execution "conditional-prod-deployment" "security-scan"
+
+echo "=== Failed Production Pipeline Analysis ==="
+check_task_execution "conditional-prod-fail" "deploy-prod"
+check_task_execution "conditional-prod-fail" "security-scan"
+EOF
+
+chmod +x analyze-conditions.sh
+./analyze-conditions.sh
+Subtask 6.3: Create Conditional Logic Summary
+# Create a comprehensive summary of conditional logic patterns
+cat << EOF > conditional-patterns-summary.md
+# Tekton Conditional Logic Patterns Summary
+
+## When Expressions Operators
+
+### Equality Operators
+- **in**: Value must be in the specified list
+- **notin**: Value must NOT be in the specified list
+
+### Usage Examples
+
+#### 1. Environment-based Conditions
+\`\`\`yaml
+when:
+- input: "\$(params.environment)"
+  operator: in
+  values: ["prod", "production"]
+\`\`\`
+
+#### 2. Boolean Parameter Conditions
+\`\`\`yaml
+when:
+- input: "\$(params.skip-tests)"
+  operator: in
+  values: ["false"]
+\`\`\`
+
+#### 3. Multiple Condition Logic (AND)
+\`\`\`yaml
+when:
+- input: "\$(params.environment)"
+  operator: in
+  values: ["prod"]
+- input: "\$(params.security-scan)"
+  operator: in
+  values: ["clean"]
+\`\`\`
+
+#### 4. Pattern Matching
+\`\`\`yaml
+when:
+- input: "\$(params.branch-name)"
+  operator: in
+  values: ["hotfix/*", "fix/*"]
+\`\`\`
+
+## Best Practices
+
+1. **Use descriptive parameter names** for clarity
+2. **Combine multiple conditions** for complex logic
+3. **Provide default values** for optional parameters
+4. **Test all conditional paths** thoroughly
+5. **Document conditional logic** in pipeline descriptions
+
+## Common Patterns
+
+### Feature Branch Workflow
+- Skip certain tasks for feature branches
+- Run additional validation for main branch
+
+### Environment-specific Deployment
+- Different deployment strategies per environment
+- Additional security checks for production
+
+### Conditional Testing
+- Skip expensive tests in development
+- Run full test suite for production deployments
+EOF
+
+echo "Conditional logic patterns documented in conditional-patterns-summary.md"
+cat conditional-patterns-summary.md
+Troubleshooting Common Issues
+Issue 1: Tasks Not Executing Due to Conditions
+Problem: Tasks are being skipped unexpectedly.
+
+Solution:
+
+# Check the exact parameter values being passed
+kubectl get pipelinerun <pipelinerun-name> -o yaml | grep -A 20 "spec:"
+
+# Verify when expressions match parameter values exactly
+kubectl describe taskrun <taskrun-name>
+Issue 2: Complex Conditions Not Working
+Problem: Multiple when expressions not behaving as expected.
+
+Solution:
+
+# Remember: Multiple when expressions use AND logic
+# All conditions must be true for task to execute
+
+# Check each condition individually
+echo "Debugging when expressions:"
+echo "Condition 1: $(params.environment) in [prod]"
+echo "Condition 2: $(params.security-scan) in [true]"
+Issue 3: Parameter Type Mismatches
+Problem: String comparisons failing due to type issues.
+
+Solution:
+
+# Ensure all parameter values are strings
+# Use quotes around values in when expressions
+when:
+- input: "$(params.numeric-param)"
+  operator: in
+  values: ["1", "2", "3"]  # Not [1, 2, 3]
+Conclusion
+In this lab, you have successfully implemented conditional logic in Tekton pipelines. You learned how to:
+
+Control task execution flow using when expressions and parameters
+Create environment-specific deployment pipelines that adapt based on target environments
+Implement security gates that enforce additional checks for production deployments
+Use complex conditional logic with multiple parameters and pattern matching
+Test and validate different conditional scenarios to ensure proper pipeline behavior
+Key Takeaways
+When expressions provide powerful control over task execution in Tekton pipelines
+Multiple conditions in a single when block use AND logic - all must be true
+Parameter-driven workflows make pipelines flexible and reusable across different scenarios
+Conditional logic enables sophisticated CI/CD workflows that adapt to different contexts
+Testing all paths is crucial to ensure conditional logic works as expected
+Real-World Applications
+The conditional logic patterns you've learned are essential for:
+
+Multi-environment deployments with different requirements per environment
+Feature branch workflows with varying validation requirements
+Security compliance pipelines that enforce additional checks for sensitive deployments
+Cost optimization by skipping expensive operations when not needed
+Automated decision making in CI/CD pipelines based on code changes and context
+This knowledge forms the foundation for building sophisticated, production-ready CI/CD pipelines that can handle complex deployment scenarios while maintaining security and quality standards.

@@ -1,0 +1,55 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: conditional-task
+spec:
+  params:
+  - name: environment
+    type: string
+    description: Target environment (dev, staging, prod)
+  - name: skip-tests
+    type: string
+    default: "false"
+    description: Whether to skip tests
+  steps:
+  - name: setup
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Setting up for environment: $(params.environment)"
+      echo "Skip tests flag: $(params.skip-tests)"
+  - name: run-tests
+    image: alpine:latest
+    when:
+    - input: "$(params.skip-tests)"
+      operator: in
+      values: ["false"]
+    script: |
+      #!/bin/sh
+      echo "Running tests for $(params.environment) environment"
+      sleep 2
+      echo "Tests completed successfully"
+  - name: deploy-dev
+    image: alpine:latest
+    when:
+    - input: "$(params.environment)"
+      operator: in
+      values: ["dev"]
+    script: |
+      #!/bin/sh
+      echo "Deploying to development environment"
+      echo "Development deployment completed"
+  - name: deploy-prod
+    image: alpine:latest
+    when:
+    - input: "$(params.environment)"
+      operator: in
+      values: ["prod"]
+    - input: "$(params.skip-tests)"
+      operator: in
+      values: ["false"]
+    script: |
+      #!/bin/sh
+      echo "Deploying to production environment"
+      echo "Production deployment requires tests to pass"
+      echo "Production deployment completed"

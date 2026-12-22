@@ -1,0 +1,17 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: security-scan
+spec:
+  results:
+  - name: scan-result
+    description: Security scan result
+  steps:
+  - name: scan
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running security vulnerability scan..."
+      sleep 4
+      echo "Security scan completed - no critical vulnerabilities found"
+      echo -n "clean" | tee $(results.scan-result.path)

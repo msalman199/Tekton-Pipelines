@@ -1,0 +1,18 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: conditional-prod-fail
+spec:
+  pipelineRef:
+    name: conditional-ci-cd
+  params:
+  - name: source-url
+    value: "https://github.com/example/prod-app.git"
+  - name: target-environment
+    value: "prod"
+  - name: build-type
+    value: "standard"
+  - name: test-suite
+    value: "unit"
+  - name: run-security-scan
+    value: "false"

@@ -1,0 +1,111 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-ci-cd
+spec:
+  params:
+  - name: source-url
+    type: string
+    default: "https://github.com/example/app.git"
+  - name: target-environment
+    type: string
+    default: "dev"
+  - name: build-type
+    type: string
+    default: "standard"
+  - name: run-security-scan
+    type: string
+    default: "false"
+  - name: test-suite
+    type: string
+    default: "unit"
+  
+  tasks:
+  - name: build
+    taskRef:
+      name: build-app
+    params:
+    - name: source-url
+      value: $(params.source-url)
+    - name: build-type
+      value: $(params.build-type)
+  
+  - name: unit-tests
+    taskRef:
+      name: test-app
+    runAfter:
+    - build
+    when:
+    - input: "$(params.test-suite)"
+      operator: in
+      values: ["unit", "integration", "e2e"]
+    params:
+    - name: test-suite
+      value: $(params.test-suite)
+  
+  - name: security-scan
+    taskRef:
+      name: security-scan
+    runAfter:
+    - build
+    when:
+    - input: "$(params.run-security-scan)"
+      operator: in
+      values: ["true"]
+  
+  - name: deploy-dev
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    when:
+    - input: "$(params.target-environment)"
+      operator: in
+      values: ["dev"]
+    params:
+    - name: environment
+      value: "dev"
+    - name: build-status
+      value: $(tasks.build.results.build-status)
+    - name: test-result
+      value: $(tasks.unit-tests.results.test-result)
+  
+  - name: deploy-staging
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    when:
+    - input: "$(params.target-environment)"
+      operator: in
+      values: ["staging"]
+    params:
+    - name: environment
+      value: "staging"
+    - name: build-status
+      value: $(tasks.build.results.build-status)
+    - name: test-result
+      value: $(tasks.unit-tests.results.test-result)
+  
+  - name: deploy-prod
+    taskRef:
+      name: deploy-app
+    runAfter:
+    - unit-tests
+    - security-scan
+    when:
+    - input: "$(params.target-environment)"
+      operator: in
+      values: ["prod"]
+    - input: "$(params.run-security-scan)"
+      operator: in
+      values: ["true"]
+    params:
+    - name: environment
+      value: "prod"
+    - name: build-status
+      value: $(tasks.build.results.build-status)
+    - name: test-result
+      value: $(tasks.unit-tests.results.test-result)
+    - name: security-status
+      value: $(tasks.security-scan.results.scan-result)

@@ -1,0 +1,44 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-app
+spec:
+  params:
+  - name: environment
+    type: string
+  - name: build-status
+    type: string
+  - name: test-result
+    type: string
+  - name: security-status
+    type: string
+    default: "not-required"
+  steps:
+  - name: deploy
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Deploying to $(params.environment) environment"
+      echo "Build status: $(params.build-status)"
+      echo "Test result: $(params.test-result)"
+      echo "Security status: $(params.security-status)"
+      
+      # Validate prerequisites
+      if [ "$(params.build-status)" != "success" ]; then
+        echo "ERROR: Build must be successful before deployment"
+        exit 1
+      fi
+      
+      if [ "$(params.test-result)" != "passed" ]; then
+        echo "ERROR: Tests must pass before deployment"
+        exit 1
+      fi
+      
+      if [ "$(params.environment)" = "prod" ] && [ "$(params.security-status)" != "clean" ]; then
+        echo "ERROR: Security scan must be clean for production deployment"
+        exit 1
+      fi
+      
+      echo "All prerequisites met - deploying application"
+      sleep 3
+      echo "Deployment to $(params.environment) completed successfully"
