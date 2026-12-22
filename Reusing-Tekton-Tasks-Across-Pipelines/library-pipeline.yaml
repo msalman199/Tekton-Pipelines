@@ -1,0 +1,65 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: library-pipeline
+  labels:
+    type: "library"
+spec:
+  description: >-
+    Builds a library repository, demonstrating that the same clone and
+    notification tasks work unchanged for a different project type.
+  params:
+    - name: git-url
+      type: string
+      default: "https://github.com/lodash/lodash.git"
+    - name: git-revision
+      type: string
+      default: "main"
+    - name: library-name
+      type: string
+      default: "utility-library"
+    - name: publish-ready
+      type: string
+      default: "false"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: get-source
+      taskRef:
+        name: git-clone-shared
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: subdirectory
+          value: "lib-source"
+      workspaces:
+        - name: output
+          workspace: shared-data
+
+    - name: notify-completion
+      taskRef:
+        name: notification-shared
+      runAfter:
+        - get-source
+      params:
+        - name: message
+          value: "Library $(params.library-name) source fetched. Publish ready: $(params.publish-ready)"
+        - name: status
+          value: "success"
+        - name: pipeline-name
+          value: "library-pipeline"
+
+  finally:
+    - name: final-cleanup
+      taskRef:
+        name: notification-shared
+      params:
+        - name: message
+          value: "Library pipeline cleanup completed for $(params.library-name)"
+        - name: status
+          value: "completed"
+        - name: pipeline-name
+          value: "library-pipeline"

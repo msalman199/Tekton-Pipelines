@@ -1,0 +1,42 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: notification-shared
+  labels:
+    app.kubernetes.io/version: "1.0.0"
+    category: "notification"
+spec:
+  description: >-
+    Prints a structured status notification. Reused by every pipeline as
+    a final task or in a "finally" block.
+  params:
+    - name: message
+      description: Notification message to send
+      type: string
+    - name: status
+      description: Pipeline status (success, failure, completed)
+      type: string
+      default: "success"
+    - name: pipeline-name
+      description: Name of the calling pipeline
+      type: string
+      default: "unknown"
+  steps:
+    - name: notify
+      image: busybox:1.36
+      env:
+        - name: MESSAGE
+          value: $(params.message)
+        - name: STATUS
+          value: $(params.status)
+        - name: PIPELINE_NAME
+          value: $(params.pipeline-name)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "=== NOTIFICATION ==="
+        echo "Pipeline: ${PIPELINE_NAME}"
+        echo "Status: ${STATUS}"
+        echo "Message: ${MESSAGE}"
+        echo "Timestamp: $(date)"
+        echo "==================="

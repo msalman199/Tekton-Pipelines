@@ -1,0 +1,394 @@
+Lab: Reusing Tekton Tasks Across Pipelines
+Objectives
+By the end of this lab, you will be able to:
+
+Create shared, parameterized Tekton Tasks that are decoupled from any single pipeline
+Integrate the same shared tasks into multiple, differently configured pipelines
+Execute multiple pipelines and validate that shared tasks behave correctly and consistently across runs
+Apply versioning labels and safe update practices to shared tasks in a multi-pipeline environment
+Prerequisites
+Basic understanding of Kubernetes concepts (pods, namespaces, persistent volume claims)
+Familiarity with YAML syntax
+Basic knowledge of CI/CD pipeline concepts
+Comfort with Linux command-line operations
+This lab uses a disposable local Kubernetes cluster (kind) so all work is isolated to your own practice environment. Install the required tools with the commands below.
+
+# Install Docker (required by kind)
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+docker --version
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+kubectl version --client
+
+# Install kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+kind version
+
+# Create the cluster
+kind create cluster --name tekton-lab
+kubectl cluster-info --context kind-tekton-lab
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+kubectl get pods -n tekton-pipelines
+
+# Install the tkn CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+tkn version
+Expected result: kubectl get pods -n tekton-pipelines shows all pods in Running status, and tkn version prints both client and pipeline versions without errors.
+
+Task 1: Build a Small Library of Shared Tasks
+Step 1.1: Set Up the Working Directory
+mkdir -p ~/tekton-reusable-lab
+cd ~/tekton-reusable-lab
+Step 1.2: Create a Reusable Git Clone Task
+This task will be used, unmodified, by every pipeline in this lab.
+
+cat > git-clone-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: git-clone-shared
+  labels:
+    app.kubernetes.io/version: "1.0.0"
+    category: "source-control"
+spec:
+  description: >-
+    Clones a git repository into a workspace subdirectory. Designed to be
+    reused, unchanged, by any pipeline that needs source code.
+  params:
+    - name: url
+      description: Repository URL to clone from
+      type: string
+    - name: revision
+      description: Revision to checkout (branch, tag, sha)
+      type: string
+      default: "main"
+    - name: subdirectory
+      description: Subdirectory inside the workspace to clone into
+      type: string
+      default: "source"
+  workspaces:
+    - name: output
+      description: The workspace where the git repo will be cloned
+  steps:
+    - name: clone
+      image: gcr.io/tekton-releases/github.com/tektoncd/pipeline/cmd/git-init:v0.40.2
+      env:
+        - name: PARAM_URL
+          value: $(params.url)
+        - name: PARAM_REVISION
+          value: $(params.revision)
+        - name: PARAM_SUBDIRECTORY
+          value: $(params.subdirectory)
+        - name: WORKSPACE_OUTPUT_PATH
+          value: $(workspaces.output.path)
+      script: |
+        #!/usr/bin/env sh
+        set -eu
+        if [ -d "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}" ]; then
+          echo "Cleaning existing directory ${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+          rm -rf "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+        fi
+        echo "Cloning ${PARAM_URL} at revision ${PARAM_REVISION}"
+        /ko-app/git-init \
+          -url="${PARAM_URL}" \
+          -revision="${PARAM_REVISION}" \
+          -path="${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+        echo "Clone complete:"
+        ls -la "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+EOF
+
+kubectl apply -f git-clone-task.yaml
+tkn task list
+Step 1.3: Create a Reusable Notification Task
+cat > notification-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: notification-shared
+  labels:
+    app.kubernetes.io/version: "1.0.0"
+    category: "notification"
+spec:
+  description: >-
+    Prints a structured status notification. Reused by every pipeline as
+    a final task or in a "finally" block.
+  params:
+    - name: message
+      description: Notification message to send
+      type: string
+    - name: status
+      description: Pipeline status (success, failure, completed)
+      type: string
+      default: "success"
+    - name: pipeline-name
+      description: Name of the calling pipeline
+      type: string
+      default: "unknown"
+  steps:
+    - name: notify
+      image: busybox:1.36
+      env:
+        - name: MESSAGE
+          value: $(params.message)
+        - name: STATUS
+          value: $(params.status)
+        - name: PIPELINE_NAME
+          value: $(params.pipeline-name)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "=== NOTIFICATION ==="
+        echo "Pipeline: ${PIPELINE_NAME}"
+        echo "Status: ${STATUS}"
+        echo "Message: ${MESSAGE}"
+        echo "Timestamp: $(date)"
+        echo "==================="
+EOF
+
+kubectl apply -f notification-task.yaml
+tkn task list
+Deliverable: tkn task list shows both git-clone-shared and notification-shared with AGE populated and no error output. This confirms both tasks are stored once in the cluster and are ready to be referenced by name from any pipeline.
+
+Task 2: Reuse the Same Tasks in Two Different Pipelines
+Step 2.1: Create a Web Application Pipeline
+cat > web-app-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: web-app-pipeline
+  labels:
+    type: "web-application"
+spec:
+  description: >-
+    Builds a web application repository, reusing the shared clone and
+    notification tasks.
+  params:
+    - name: git-url
+      type: string
+      default: "https://github.com/tektoncd/pipeline.git"
+    - name: git-revision
+      type: string
+      default: "main"
+    - name: app-name
+      type: string
+      default: "web-app"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone-shared
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: subdirectory
+          value: "source"
+      workspaces:
+        - name: output
+          workspace: shared-data
+
+    - name: notify-success
+      taskRef:
+        name: notification-shared
+      runAfter:
+        - fetch-source
+      params:
+        - name: message
+          value: "Web application $(params.app-name) source fetched successfully"
+        - name: status
+          value: "success"
+        - name: pipeline-name
+          value: "web-app-pipeline"
+
+  finally:
+    - name: cleanup-notification
+      taskRef:
+        name: notification-shared
+      params:
+        - name: message
+          value: "Pipeline execution completed for $(params.app-name)"
+        - name: status
+          value: "completed"
+        - name: pipeline-name
+          value: "web-app-pipeline"
+EOF
+
+kubectl apply -f web-app-pipeline.yaml
+tkn pipeline list
+Step 2.2: Create a Library Pipeline Reusing the Same Tasks
+cat > library-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: library-pipeline
+  labels:
+    type: "library"
+spec:
+  description: >-
+    Builds a library repository, demonstrating that the same clone and
+    notification tasks work unchanged for a different project type.
+  params:
+    - name: git-url
+      type: string
+      default: "https://github.com/lodash/lodash.git"
+    - name: git-revision
+      type: string
+      default: "main"
+    - name: library-name
+      type: string
+      default: "utility-library"
+    - name: publish-ready
+      type: string
+      default: "false"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: get-source
+      taskRef:
+        name: git-clone-shared
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: subdirectory
+          value: "lib-source"
+      workspaces:
+        - name: output
+          workspace: shared-data
+
+    - name: notify-completion
+      taskRef:
+        name: notification-shared
+      runAfter:
+        - get-source
+      params:
+        - name: message
+          value: "Library $(params.library-name) source fetched. Publish ready: $(params.publish-ready)"
+        - name: status
+          value: "success"
+        - name: pipeline-name
+          value: "library-pipeline"
+
+  finally:
+    - name: final-cleanup
+      taskRef:
+        name: notification-shared
+      params:
+        - name: message
+          value: "Library pipeline cleanup completed for $(params.library-name)"
+        - name: status
+          value: "completed"
+        - name: pipeline-name
+          value: "library-pipeline"
+EOF
+
+kubectl apply -f library-pipeline.yaml
+tkn pipeline list
+Deliverable: tkn pipeline list shows both web-app-pipeline and library-pipeline. Run tkn task describe git-clone-shared and confirm no taskRef is duplicated as an inline taskSpec in either pipeline file above â�� both pipelines reference the task purely by name, proving reuse rather than duplication.
+
+Task 3: Execute Both Pipelines and Validate Reusability
+Step 3.1: Create Persistent Volume Claims
+cat > web-app-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: web-app-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+cat > library-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: library-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+kubectl apply -f web-app-pvc.yaml
+kubectl apply -f library-pvc.yaml
+kubectl get pvc
+Expected result: both PVCs show STATUS of Pending or Bound (kind's default storage provisioner binds on first use, so Pending is normal until a pod claims it).
+
+Step 3.2: Run the Web Application Pipeline
+tkn pipeline start web-app-pipeline \
+  --param git-url="https://github.com/tektoncd/pipeline.git" \
+  --param git-revision="main" \
+  --param app-name="demo-web-app" \
+  --workspace name=shared-data,claimName=web-app-workspace-pvc \
+  --showlog
+Expected result: the log stream shows the fetch-source step cloning the repository, followed by the notify-success step printing a NOTIFICATION block with Pipeline: web-app-pipeline and Status: success, and finally a cleanup-notification block from the finally section.
+
+Step 3.3: Run the Library Pipeline
+tkn pipeline start library-pipeline \
+  --param git-url="https://github.com/lodash/lodash.git" \
+  --param git-revision="main" \
+  --param library-name="lodash-demo" \
+  --param publish-ready="true" \
+  --workspace name=shared-data,claimName=library-workspace-pvc \
+  --showlog
+Expected result: the log stream shows get-source cloning lodash into lib-source, then notify-completion printing Message: Library lodash-demo source fetched. Publish ready: true, followed by the final-cleanup notification.
+
+Step 3.4: Validate Task Reusability Across Executions
+Run these checks to confirm the two shared tasks behaved consistently and independently across both pipeline executions.
+
+# List all runs and confirm both pipelines completed successfully
+tkn pipelinerun list
+
+# Confirm exactly one Task object named git-clone-shared exists,
+# even though it was used by two different pipelines
+kubectl get tasks git-clone-shared -o jsonpath='{.metadata.name}{"\n"}'
+
+# Inspect the TaskRuns created from the shared git-clone-shared task
+# across both pipeline executions
+tkn taskrun list | grep fetch-source
+tkn taskrun list | grep get-source
+
+# Confirm each TaskRun used the same taskRef but different params
+tkn taskrun describe $(tkn taskrun list -o name --label tekton.dev/pipelineTask=fetch-source | head -n1 | cut -d/ -f2) \
+  | grep -A3 "Ref"
+Deliverable: tkn pipelinerun list shows both web-app-pipeline and library-pipeline runs with status Succeeded. kubectl get tasks git-clone-shared proves only one task definition exists in the cluster. The taskrun describe output shows the Ref field pointing to git-clone-shared for the run triggered by web-app-pipeline, confirming the same task definition was invoked with pipeline-specific parameters rather than being copied or redefined.
+
+Best Practices for Task Sharing and Version Management
+Apply the following practices when shared tasks are used by multiple teams or pipelines:
+
+Version with labels, not names. Keep the task name stable (for example git-clone-shared) and track versions with the app.kubernetes.io/version label, as done in Task 1. Consumers can query kubectl get tasks -l app.kubernetes.io/version=1.0.0 to confirm which version is deployed.
+Treat breaking changes as a new task name or new major version label. If you change a parameter's meaning, required inputs, or workspace contract, bump the label (for example 1.0.0 to 2.0.0) and update pipelines deliberately rather than silently changing behavior underneath running pipelines.
+Additive changes are safe to apply in place. Adding a new optional parameter with a sensible default (as git-clone-shared does for subdirectory) does not break existing pipelines and can be applied with kubectl apply -f without coordinating downstream changes.
+Document the contract in spec.description and parameter description fields. Every parameter and workspace in this lab's tasks includes a description; this is the primary documentation a consuming pipeline author will read via tkn task describe <name>.
+Validate before rollout. Before updating a shared task, run kubectl apply --dry-run=server -f <task>.yaml and re-run at least one consuming pipeline in a test namespace to confirm existing pipelines still succeed with the updated task.
+Expected Outcomes
+Two Tekton Tasks (git-clone-shared, notification-shared) exist exactly once in the cluster and are referenced by name from two independently defined pipelines
+Both web-app-pipeline and library-pipeline complete with Succeeded status, each passing different parameters into the same shared tasks
+You can demonstrate, using tkn taskrun describe and kubectl get tasks, that reuse occurred without duplication
+Troubleshooting
+Symptom: tkn pipeline start hangs with no logs appearing. Diagnostic hint: check kubectl get pods for a pod stuck in Pending; this usually means the PVC has not bound yet or the kind cluster is low on resources. Run kubectl describe pvc <name> to see the binding event.
+Symptom: A TaskRun fails with git-init reporting it cannot reach the repository URL. Diagnostic hint: confirm the kind cluster's node has outbound internet access from inside a pod with kubectl run test-net --image=busybox:1.36 --rm -it --restart=Never -- wget -qO- https://github.com; corporate proxies or restricted sandboxes commonly block this.
+Conclusion
+In this lab you built two genuinely reusable Tekton Tasks and proved that reuse by defining two independent pipelines, for a web application and a library project, that referenced those same task objects by name with different parameters. You executed both pipelines, then validated reusability directly by confirming a single task definition existed in the cluster while multiple distinct TaskRuns were generated from it with different inputs. You also applied concrete versioning and change-management practices, using labels to track task versions and distinguishing safe additive changes from breaking changes that require coordinated rollout. The natural next step is to move these shared tasks into a dedicated Git repository or a Tekton Hub-style catalog, and to add a CI check that runs every consuming pipeline whenever a shared task's version label changes.

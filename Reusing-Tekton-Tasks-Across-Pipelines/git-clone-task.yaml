@@ -1,0 +1,52 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: git-clone-shared
+  labels:
+    app.kubernetes.io/version: "1.0.0"
+    category: "source-control"
+spec:
+  description: >-
+    Clones a git repository into a workspace subdirectory. Designed to be
+    reused, unchanged, by any pipeline that needs source code.
+  params:
+    - name: url
+      description: Repository URL to clone from
+      type: string
+    - name: revision
+      description: Revision to checkout (branch, tag, sha)
+      type: string
+      default: "main"
+    - name: subdirectory
+      description: Subdirectory inside the workspace to clone into
+      type: string
+      default: "source"
+  workspaces:
+    - name: output
+      description: The workspace where the git repo will be cloned
+  steps:
+    - name: clone
+      image: gcr.io/tekton-releases/github.com/tektoncd/pipeline/cmd/git-init:v0.40.2
+      env:
+        - name: PARAM_URL
+          value: $(params.url)
+        - name: PARAM_REVISION
+          value: $(params.revision)
+        - name: PARAM_SUBDIRECTORY
+          value: $(params.subdirectory)
+        - name: WORKSPACE_OUTPUT_PATH
+          value: $(workspaces.output.path)
+      script: |
+        #!/usr/bin/env sh
+        set -eu
+        if [ -d "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}" ]; then
+          echo "Cleaning existing directory ${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+          rm -rf "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+        fi
+        echo "Cloning ${PARAM_URL} at revision ${PARAM_REVISION}"
+        /ko-app/git-init \
+          -url="${PARAM_URL}" \
+          -revision="${PARAM_REVISION}" \
+          -path="${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"
+        echo "Clone complete:"
+        ls -la "${WORKSPACE_OUTPUT_PATH}/${PARAM_SUBDIRECTORY}"

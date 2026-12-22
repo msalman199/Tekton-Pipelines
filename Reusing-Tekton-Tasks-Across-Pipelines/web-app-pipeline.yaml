@@ -1,0 +1,62 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: web-app-pipeline
+  labels:
+    type: "web-application"
+spec:
+  description: >-
+    Builds a web application repository, reusing the shared clone and
+    notification tasks.
+  params:
+    - name: git-url
+      type: string
+      default: "https://github.com/tektoncd/pipeline.git"
+    - name: git-revision
+      type: string
+      default: "main"
+    - name: app-name
+      type: string
+      default: "web-app"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone-shared
+      params:
+        - name: url
+          value: $(params.git-url)
+        - name: revision
+          value: $(params.git-revision)
+        - name: subdirectory
+          value: "source"
+      workspaces:
+        - name: output
+          workspace: shared-data
+
+    - name: notify-success
+      taskRef:
+        name: notification-shared
+      runAfter:
+        - fetch-source
+      params:
+        - name: message
+          value: "Web application $(params.app-name) source fetched successfully"
+        - name: status
+          value: "success"
+        - name: pipeline-name
+          value: "web-app-pipeline"
+
+  finally:
+    - name: cleanup-notification
+      taskRef:
+        name: notification-shared
+      params:
+        - name: message
+          value: "Pipeline execution completed for $(params.app-name)"
+        - name: status
+          value: "completed"
+        - name: pipeline-name
+          value: "web-app-pipeline"
