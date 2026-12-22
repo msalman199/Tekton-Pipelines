@@ -1,0 +1,46 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: monitor-app
+spec:
+  params:
+    - name: app-name
+      description: Name of the application to monitor
+      type: string
+    - name: namespace
+      description: Kubernetes namespace
+      type: string
+      default: "default"
+  steps:
+    - name: check-health
+      image: curlimages/curl:latest
+      script: |
+        #!/bin/sh
+        set -e
+        
+        echo "Checking application health..."
+        
+        # Get service cluster IP
+        SERVICE_IP=$(kubectl get service $(params.app-name) -n $(params.namespace) -o jsonpath='{.spec.clusterIP}')
+        SERVICE_PORT=$(kubectl get service $(params.app-name) -n $(params.namespace) -o jsonpath='{.spec.ports[0].port}')
+        
+        echo "Service IP: $SERVICE_IP"
+        echo "Service Port: $SERVICE_PORT"
+        
+        # Health check
+        for i in $(seq 1 5); do
+          echo "Health check attempt $i..."
+          if curl -f http://$SERVICE_IP:$SERVICE_PORT/health; then
+            echo "Health check passed!"
+            break
+          else
+            echo "Health check failed, retrying in 10 seconds..."
+            sleep 10
+          fi
+        done
+        
+        # Test main endpoint
+        echo "Testing main endpoint..."
+        curl -s http://$SERVICE_IP:$SERVICE_PORT/ | head -20
+        
+        echo "Monitoring completed successfully!"

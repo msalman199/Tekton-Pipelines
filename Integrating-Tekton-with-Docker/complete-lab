@@ -1,0 +1,832 @@
+Lab 8: Integrating Tekton with Docker
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a Linux machine
+Create Docker-based tasks within Tekton pipelines
+Build Docker images using Tekton and push them to Docker Hub
+Deploy applications using Docker containers through Tekton pipelines
+Understand the integration between Tekton CI/CD and Docker containerization
+Troubleshoot common issues in Tekton-Docker integration
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with Docker concepts and commands
+Knowledge of Kubernetes fundamentals
+Understanding of CI/CD pipeline concepts
+A Docker Hub account (free registration at hub.docker.com)
+Basic knowledge of YAML syntax
+Lab Environment
+Ready-to-Use Cloud Machines: Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated Linux environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required tools during the lab exercises.
+
+System Requirements: All tasks will be performed on a single Linux machine with internet connectivity.
+
+Task 1: Environment Setup and Tool Installation
+Subtask 1.1: Install Docker
+First, we need to install Docker on our Linux machine.
+
+# Update the package index
+sudo apt update
+
+# Install required packages
+sudo apt install -y apt-transport-https ca-certificates curl gnupg lsb-release
+
+# Add Docker's official GPG key
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+
+# Set up the stable repository
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+# Update package index again
+sudo apt update
+
+# Install Docker Engine
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add current user to docker group
+sudo usermod -aG docker $USER
+
+# Start and enable Docker service
+sudo systemctl start docker
+sudo systemctl enable docker
+Log out and log back in for the group changes to take effect, or run:
+
+newgrp docker
+Verify Docker installation:
+
+docker --version
+docker run hello-world
+Subtask 1.2: Install kubectl
+Install kubectl to interact with Kubernetes:
+
+# Download kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+# Make kubectl executable
+chmod +x kubectl
+
+# Move kubectl to PATH
+sudo mv kubectl /usr/local/bin/
+
+# Verify installation
+kubectl version --client
+Subtask 1.3: Install and Setup Kind (Kubernetes in Docker)
+We'll use Kind to create a local Kubernetes cluster:
+
+# Download Kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+
+# Make Kind executable
+chmod +x ./kind
+
+# Move Kind to PATH
+sudo mv ./kind /usr/local/bin/kind
+
+# Verify installation
+kind version
+Create a Kubernetes cluster:
+
+# Create a kind cluster
+kind create cluster --name tekton-lab
+
+# Verify cluster is running
+kubectl cluster-info --context kind-tekton-lab
+
+# Check nodes
+kubectl get nodes
+Subtask 1.4: Install Tekton Pipelines
+Install Tekton Pipelines on the Kubernetes cluster:
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Install Tekton CLI (tkn):
+
+# Download Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Extract the archive
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Move tkn to PATH
+sudo mv tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Task 2: Set up Docker Tasks within Tekton
+Subtask 2.1: Create a Sample Application
+Create a simple Node.js application to containerize:
+
+# Create project directory
+mkdir -p ~/tekton-docker-lab
+cd ~/tekton-docker-lab
+
+# Create a simple Node.js application
+cat > app.js << 'EOF'
+const express = require('express');
+const app = express();
+const port = 3000;
+
+app.get('/', (req, res) => {
+  res.json({
+    message: 'Hello from Tekton-Docker Integration!',
+    timestamp: new Date().toISOString(),
+    version: '1.0.0'
+  });
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy' });
+});
+
+app.listen(port, '0.0.0.0', () => {
+  console.log(`App listening at http://0.0.0.0:${port}`);
+});
+EOF
+
+# Create package.json
+cat > package.json << 'EOF'
+{
+  "name": "tekton-docker-app",
+  "version": "1.0.0",
+  "description": "Sample app for Tekton-Docker integration",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+EOF
+
+# Create Dockerfile
+cat > Dockerfile << 'EOF'
+FROM node:18-alpine
+
+WORKDIR /app
+
+COPY package*.json ./
+RUN npm install
+
+COPY . .
+
+EXPOSE 3000
+
+CMD ["npm", "start"]
+EOF
+Subtask 2.2: Create Tekton Task for Docker Build
+Create a Tekton Task that builds Docker images:
+
+cat > docker-build-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: docker-build
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to build
+      type: string
+    - name: dockerfile-path
+      description: Path to the Dockerfile
+      type: string
+      default: "./Dockerfile"
+    - name: context-path
+      description: Build context path
+      type: string
+      default: "."
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: build-image
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=$(params.dockerfile-path)
+        - --context=dir://$(workspaces.source.path)/$(params.context-path)
+        - --destination=$(params.image-name)
+        - --cache=true
+        - --cache-copy-layers
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      secret:
+        secretName: docker-config
+        optional: true
+EOF
+
+# Apply the task
+kubectl apply -f docker-build-task.yaml
+
+# Verify task creation
+tkn task list
+Subtask 2.3: Create Docker Push Task
+Create a task to push images to Docker Hub:
+
+cat > docker-push-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: docker-push
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to push
+      type: string
+    - name: registry-url
+      description: Registry URL
+      type: string
+      default: "docker.io"
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: push-image
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=./Dockerfile
+        - --context=dir://$(workspaces.source.path)
+        - --destination=$(params.registry-url)/$(params.image-name)
+        - --cache=true
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      secret:
+        secretName: docker-config
+EOF
+
+# Apply the task
+kubectl apply -f docker-push-task.yaml
+
+# List all tasks
+tkn task list
+Task 3: Build Docker Images and Push to Docker Hub
+Subtask 3.1: Configure Docker Hub Credentials
+Create Docker Hub credentials secret:
+
+# Replace YOUR_DOCKERHUB_USERNAME and YOUR_DOCKERHUB_PASSWORD with your actual credentials
+read -p "Enter your Docker Hub username: " DOCKER_USERNAME
+read -s -p "Enter your Docker Hub password or token: " DOCKER_PASSWORD
+echo
+
+# Create docker config.json
+mkdir -p ~/.docker
+cat > ~/.docker/config.json << EOF
+{
+  "auths": {
+    "https://index.docker.io/v1/": {
+      "auth": "$(echo -n "$DOCKER_USERNAME:$DOCKER_PASSWORD" | base64)"
+    }
+  }
+}
+EOF
+
+# Create Kubernetes secret
+kubectl create secret generic docker-config \
+  --from-file=config.json=$HOME/.docker/config.json
+
+# Verify secret creation
+kubectl get secrets
+Subtask 3.2: Create Pipeline for Building and Pushing
+Create a complete pipeline that builds and pushes Docker images:
+
+cat > docker-build-push-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: docker-build-push
+spec:
+  params:
+    - name: repo-url
+      description: Git repository URL
+      type: string
+    - name: image-name
+      description: Name of the image to build and push
+      type: string
+    - name: docker-username
+      description: Docker Hub username
+      type: string
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+      workspaces:
+        - name: output
+          workspace: shared-data
+      params:
+        - name: url
+          value: $(params.repo-url)
+    
+    - name: build-and-push
+      taskRef:
+        name: docker-build-push-combined
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+      params:
+        - name: image-name
+          value: $(params.docker-username)/$(params.image-name)
+EOF
+
+# Apply the pipeline
+kubectl apply -f docker-build-push-pipeline.yaml
+Subtask 3.3: Install Git Clone Task
+Install the official git-clone task:
+
+# Install git-clone task from Tekton Hub
+kubectl apply -f https://raw.githubusercontent.com/tektoncd/catalog/main/task/git-clone/0.9/git-clone.yaml
+
+# Verify installation
+tkn task list | grep git-clone
+Subtask 3.4: Create Combined Build-Push Task
+Create a combined task for building and pushing:
+
+cat > docker-build-push-combined.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: docker-build-push-combined
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to build and push
+      type: string
+    - name: dockerfile-path
+      description: Path to the Dockerfile
+      type: string
+      default: "./Dockerfile"
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: build-and-push
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=$(params.dockerfile-path)
+        - --context=dir://$(workspaces.source.path)
+        - --destination=$(params.image-name):latest
+        - --destination=$(params.image-name):$(date +%Y%m%d-%H%M%S)
+        - --cache=true
+        - --cache-copy-layers
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      secret:
+        secretName: docker-config
+EOF
+
+# Apply the combined task
+kubectl apply -f docker-build-push-combined.yaml
+Subtask 3.5: Create and Initialize Git Repository
+Create a local Git repository with our application:
+
+# Initialize git repository
+git init
+git add .
+git commit -m "Initial commit: Node.js app for Tekton-Docker integration"
+
+# Install and start a simple Git server (for local testing)
+sudo apt install -y git-daemon-run
+
+# Create a bare repository for serving
+git clone --bare . /tmp/tekton-docker-app.git
+
+# Start git daemon in background
+git daemon --base-path=/tmp --export-all --reuseaddr --informative-errors --verbose &
+
+# Test git server
+git ls-remote git://localhost/tekton-docker-app.git
+Subtask 3.6: Run the Pipeline
+Create and run a PipelineRun:
+
+cat > pipeline-run.yaml << EOF
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: docker-build-push-run-$(date +%Y%m%d-%H%M%S)
+spec:
+  pipelineRef:
+    name: docker-build-push
+  params:
+    - name: repo-url
+      value: "git://localhost/tekton-docker-app.git"
+    - name: image-name
+      value: "tekton-docker-app"
+    - name: docker-username
+      value: "$DOCKER_USERNAME"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+EOF
+
+# Apply the pipeline run
+kubectl apply -f pipeline-run.yaml
+
+# Watch the pipeline execution
+tkn pipelinerun logs --last -f
+Task 4: Deploy Applications Using Docker Containers
+Subtask 4.1: Create Deployment Task
+Create a Tekton task for deploying the application:
+
+cat > deploy-app-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-app
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to deploy
+      type: string
+    - name: app-name
+      description: Name of the application
+      type: string
+    - name: namespace
+      description: Kubernetes namespace
+      type: string
+      default: "default"
+  steps:
+    - name: create-deployment
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        
+        # Create deployment
+        kubectl create deployment $(params.app-name) \
+          --image=$(params.image-name):latest \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml > deployment.yaml
+        
+        # Apply deployment
+        kubectl apply -f deployment.yaml -n $(params.namespace)
+        
+        # Create service
+        kubectl expose deployment $(params.app-name) \
+          --port=3000 \
+          --target-port=3000 \
+          --type=NodePort \
+          --namespace=$(params.namespace) \
+          --dry-run=client -o yaml > service.yaml
+        
+        kubectl apply -f service.yaml -n $(params.namespace)
+        
+        # Wait for deployment to be ready
+        kubectl wait --for=condition=available --timeout=300s \
+          deployment/$(params.app-name) -n $(params.namespace)
+        
+        echo "Deployment completed successfully!"
+        
+        # Show deployment status
+        kubectl get deployments -n $(params.namespace)
+        kubectl get services -n $(params.namespace)
+        kubectl get pods -n $(params.namespace)
+EOF
+
+# Apply the deployment task
+kubectl apply -f deploy-app-task.yaml
+Subtask 4.2: Create Complete CI/CD Pipeline
+Create a comprehensive pipeline that builds, pushes, and deploys:
+
+cat > complete-cicd-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: complete-cicd
+spec:
+  params:
+    - name: repo-url
+      description: Git repository URL
+      type: string
+    - name: image-name
+      description: Name of the image to build and push
+      type: string
+    - name: docker-username
+      description: Docker Hub username
+      type: string
+    - name: app-name
+      description: Application name for deployment
+      type: string
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+      workspaces:
+        - name: output
+          workspace: shared-data
+      params:
+        - name: url
+          value: $(params.repo-url)
+    
+    - name: build-and-push
+      taskRef:
+        name: docker-build-push-combined
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+      params:
+        - name: image-name
+          value: $(params.docker-username)/$(params.image-name)
+    
+    - name: deploy-application
+      taskRef:
+        name: deploy-app
+      runAfter:
+        - build-and-push
+      params:
+        - name: image-name
+          value: $(params.docker-username)/$(params.image-name)
+        - name: app-name
+          value: $(params.app-name)
+EOF
+
+# Apply the complete pipeline
+kubectl apply -f complete-cicd-pipeline.yaml
+Subtask 4.3: Run Complete CI/CD Pipeline
+Execute the complete pipeline:
+
+cat > complete-pipeline-run.yaml << EOF
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: complete-cicd-run-$(date +%Y%m%d-%H%M%S)
+spec:
+  pipelineRef:
+    name: complete-cicd
+  params:
+    - name: repo-url
+      value: "git://localhost/tekton-docker-app.git"
+    - name: image-name
+      value: "tekton-docker-app"
+    - name: docker-username
+      value: "$DOCKER_USERNAME"
+    - name: app-name
+      value: "tekton-docker-app"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+EOF
+
+# Apply and run the complete pipeline
+kubectl apply -f complete-pipeline-run.yaml
+
+# Monitor the pipeline execution
+tkn pipelinerun logs --last -f
+Subtask 4.4: Verify Deployment
+Check if the application is deployed successfully:
+
+# Check deployment status
+kubectl get deployments
+kubectl get services
+kubectl get pods
+
+# Get service details
+kubectl describe service tekton-docker-app
+
+# Test the application
+NODE_PORT=$(kubectl get service tekton-docker-app -o jsonpath='{.spec.ports[0].nodePort}')
+echo "Application is accessible at: http://localhost:$NODE_PORT"
+
+# Test using port-forward (alternative method)
+kubectl port-forward service/tekton-docker-app 8080:3000 &
+sleep 5
+
+# Test the application
+curl http://localhost:8080
+curl http://localhost:8080/health
+
+# Stop port-forward
+pkill -f "kubectl port-forward"
+Subtask 4.5: Create Monitoring and Logging
+Set up basic monitoring for the deployed application:
+
+cat > monitoring-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: monitor-app
+spec:
+  params:
+    - name: app-name
+      description: Name of the application to monitor
+      type: string
+    - name: namespace
+      description: Kubernetes namespace
+      type: string
+      default: "default"
+  steps:
+    - name: check-health
+      image: curlimages/curl:latest
+      script: |
+        #!/bin/sh
+        set -e
+        
+        echo "Checking application health..."
+        
+        # Get service cluster IP
+        SERVICE_IP=$(kubectl get service $(params.app-name) -n $(params.namespace) -o jsonpath='{.spec.clusterIP}')
+        SERVICE_PORT=$(kubectl get service $(params.app-name) -n $(params.namespace) -o jsonpath='{.spec.ports[0].port}')
+        
+        echo "Service IP: $SERVICE_IP"
+        echo "Service Port: $SERVICE_PORT"
+        
+        # Health check
+        for i in $(seq 1 5); do
+          echo "Health check attempt $i..."
+          if curl -f http://$SERVICE_IP:$SERVICE_PORT/health; then
+            echo "Health check passed!"
+            break
+          else
+            echo "Health check failed, retrying in 10 seconds..."
+            sleep 10
+          fi
+        done
+        
+        # Test main endpoint
+        echo "Testing main endpoint..."
+        curl -s http://$SERVICE_IP:$SERVICE_PORT/ | head -20
+        
+        echo "Monitoring completed successfully!"
+EOF
+
+# Apply monitoring task
+kubectl apply -f monitoring-task.yaml
+
+# Run monitoring task
+cat > monitor-taskrun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: monitor-app-run
+spec:
+  taskRef:
+    name: monitor-app
+  params:
+    - name: app-name
+      value: "tekton-docker-app"
+EOF
+
+kubectl apply -f monitor-taskrun.yaml
+
+# Check monitoring results
+tkn taskrun logs monitor-app-run -f
+Troubleshooting Common Issues
+Issue 1: Docker Build Failures
+If Docker builds fail, check the following:
+
+# Check if Docker daemon is running
+sudo systemctl status docker
+
+# Check Docker permissions
+docker ps
+
+# Verify Kaniko executor permissions
+kubectl logs -n tekton-pipelines -l app=tekton-pipelines-controller
+Issue 2: Image Push Failures
+For Docker Hub push issues:
+
+# Verify Docker Hub credentials
+kubectl get secret docker-config -o yaml
+
+# Test Docker Hub connectivity
+docker login
+
+# Check if image name format is correct
+echo "Image should be: username/repository:tag"
+Issue 3: Pipeline Execution Issues
+For pipeline problems:
+
+# Check pipeline status
+tkn pipelinerun list
+
+# Get detailed logs
+tkn pipelinerun logs <pipelinerun-name> -f
+
+# Check task status
+tkn taskrun list
+
+# Describe failed resources
+kubectl describe pipelinerun <pipelinerun-name>
+Issue 4: Deployment Issues
+For deployment problems:
+
+# Check pod status
+kubectl get pods -o wide
+
+# Check pod logs
+kubectl logs <pod-name>
+
+# Check service endpoints
+kubectl get endpoints
+
+# Verify resource quotas
+kubectl describe quota
+Lab Verification
+Verify your lab completion by running these commands:
+
+# 1. Verify Tekton installation
+echo "=== Tekton Components ==="
+kubectl get pods -n tekton-pipelines
+
+# 2. Verify tasks and pipelines
+echo "=== Tekton Tasks ==="
+tkn task list
+
+echo "=== Tekton Pipelines ==="
+tkn pipeline list
+
+# 3. Verify Docker Hub image
+echo "=== Docker Hub Image ==="
+docker pull $DOCKER_USERNAME/tekton-docker-app:latest
+
+# 4. Verify deployment
+echo "=== Application Deployment ==="
+kubectl get deployments
+kubectl get services
+kubectl get pods
+
+# 5. Test application
+echo "=== Application Test ==="
+kubectl port-forward service/tekton-docker-app 8080:3000 &
+sleep 5
+curl http://localhost:8080
+pkill -f "kubectl port-forward"
+
+echo "=== Lab Verification Complete ==="
+Cleanup
+Clean up the lab environment:
+
+# Delete Kubernetes resources
+kubectl delete deployment tekton-docker-app
+kubectl delete service tekton-docker-app
+kubectl delete pipelineruns --all
+kubectl delete taskruns --all
+
+# Delete Tekton resources
+kubectl delete tasks --all
+kubectl delete pipelines --all
+
+# Delete secrets
+kubectl delete secret docker-config
+
+# Stop git daemon
+pkill git-daemon
+
+# Delete Kind cluster
+kind delete cluster --name tekton-lab
+
+# Remove local files
+cd ~
+rm -rf tekton-docker-lab
+rm -rf ~/.docker/config.json
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Installed and configured Tekton Pipelines with Docker integration on a single Linux machine
+Created Docker-based tasks within Tekton pipelines for building containerized applications
+Built Docker images using Kaniko executor and pushed them to Docker Hub registry
+Deployed applications using Docker containers through automated Tekton pipelines
+Implemented a complete CI/CD workflow that integrates source code management, container building, and deployment
+Learned troubleshooting techniques for common Tekton-Docker integration issues
+This integration between Tekton and Docker is crucial in modern DevOps practices because it enables:
+
+Automated container builds from source code changes
+Consistent deployment environments across development and production
+Scalable CI/CD pipelines that can handle multiple applications
+Cloud-native development workflows using Kubernetes-native tools
+The skills you've developed in this lab are directly applicable to enterprise environments where containerized applications are built, tested, and deployed using cloud-native CI/CD pipelines. Understanding this integration prepares you for advanced DevOps roles and modern software delivery practices.

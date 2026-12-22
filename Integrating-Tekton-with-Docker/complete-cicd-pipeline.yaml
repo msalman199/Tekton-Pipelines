@@ -1,0 +1,54 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: complete-cicd
+spec:
+  params:
+    - name: repo-url
+      description: Git repository URL
+      type: string
+    - name: image-name
+      description: Name of the image to build and push
+      type: string
+    - name: docker-username
+      description: Docker Hub username
+      type: string
+    - name: app-name
+      description: Application name for deployment
+      type: string
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+      workspaces:
+        - name: output
+          workspace: shared-data
+      params:
+        - name: url
+          value: $(params.repo-url)
+    
+    - name: build-and-push
+      taskRef:
+        name: docker-build-push-combined
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+      params:
+        - name: image-name
+          value: $(params.docker-username)/$(params.image-name)
+    
+    - name: deploy-application
+      taskRef:
+        name: deploy-app
+      runAfter:
+        - build-and-push
+      params:
+        - name: image-name
+          value: $(params.docker-username)/$(params.image-name)
+        - name: app-name
+          value: $(params.app-name)

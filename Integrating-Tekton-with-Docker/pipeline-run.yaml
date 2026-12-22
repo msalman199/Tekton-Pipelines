@@ -1,0 +1,23 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: docker-build-push-run-20261222-050729
+spec:
+  pipelineRef:
+    name: docker-build-push
+  params:
+    - name: repo-url
+      value: "git://localhost/tekton-docker-app.git"
+    - name: image-name
+      value: "tekton-docker-app"
+    - name: docker-username
+      value: "cat > docker-build-push-pipeline.yaml << 'EOF'"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi

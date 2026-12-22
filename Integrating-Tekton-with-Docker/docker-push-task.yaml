@@ -1,0 +1,31 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: docker-push
+spec:
+  params:
+    - name: image-name
+      description: Name of the image to push
+      type: string
+    - name: registry-url
+      description: Registry URL
+      type: string
+      default: "docker.io"
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: push-image
+      image: gcr.io/kaniko-project/executor:latest
+      args:
+        - --dockerfile=./Dockerfile
+        - --context=dir://$(workspaces.source.path)
+        - --destination=$(params.registry-url)/$(params.image-name)
+        - --cache=true
+      volumeMounts:
+        - name: docker-config
+          mountPath: /kaniko/.docker
+  volumes:
+    - name: docker-config
+      secret:
+        secretName: docker-config

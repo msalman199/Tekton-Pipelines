@@ -1,0 +1,25 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: complete-cicd-run-20261222-050757
+spec:
+  pipelineRef:
+    name: complete-cicd
+  params:
+    - name: repo-url
+      value: "git://localhost/tekton-docker-app.git"
+    - name: image-name
+      value: "tekton-docker-app"
+    - name: docker-username
+      value: "cat > docker-build-push-pipeline.yaml << 'EOF'"
+    - name: app-name
+      value: "tekton-docker-app"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi

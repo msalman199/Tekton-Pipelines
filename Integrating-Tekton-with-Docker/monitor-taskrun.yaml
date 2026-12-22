@@ -1,0 +1,10 @@
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: monitor-app-run
+spec:
+  taskRef:
+    name: monitor-app
+  params:
+    - name: app-name
+      value: "tekton-docker-app"
