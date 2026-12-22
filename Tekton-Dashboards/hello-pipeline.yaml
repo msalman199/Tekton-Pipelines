@@ -1,0 +1,20 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: hello-world-pipeline
+spec:
+  tasks:
+  - name: hello-task
+    taskRef:
+      name: hello-world-task
+  - name: goodbye-task
+    runAfter:
+    - hello-task
+    taskSpec:
+      steps:
+      - name: goodbye
+        image: ubuntu
+        command:
+        - echo
+        args:
+        - "Goodbye from Tekton Pipeline!"

@@ -1,0 +1,7 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: hello-world-run-2-1797909526
+spec:
+  pipelineRef:
+    name: hello-world-pipeline

@@ -1,0 +1,24 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-world-task
+spec:
+  steps:
+  - name: hello
+    image: ubuntu
+    command:
+    - echo
+    args:
+    - "Hello World from Tekton!"
+  - name: system-info
+    image: ubuntu
+    command:
+    - /bin/bash
+    args:
+    - -c
+    - |
+      echo "System Information:"
+      echo "Date: Tue Dec 22 02:38:35 UTC 2026"
+      echo "Hostname: ip-172-31-10-40"
+      echo "User: ubuntu"
+      sleep 10

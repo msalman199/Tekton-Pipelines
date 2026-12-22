@@ -1,0 +1,15 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: tekton-dashboard-external
+  namespace: tekton-pipelines
+spec:
+  type: NodePort
+  ports:
+  - port: 9097
+    targetPort: 9097
+    nodePort: 30080
+  selector:
+    app.kubernetes.io/name: dashboard
+    app.kubernetes.io/component: dashboard
+    app.kubernetes.io/part-of: tekton-dashboard

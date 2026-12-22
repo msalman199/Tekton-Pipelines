@@ -1,0 +1,29 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: dashboard-test-pipeline
+spec:
+  tasks:
+  - name: test-task
+    taskSpec:
+      steps:
+      - name: test-step
+        image: ubuntu
+        command:
+        - /bin/bash
+        args:
+        - -c
+        - |
+          echo "Testing Tekton Dashboard Integration"
+          echo "Pipeline executed at: $(date)"
+          echo "Dashboard should show this execution"
+          sleep 5
+          echo "Test completed successfully"
+---
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: dashboard-test-run-1797909640
+spec:
+  pipelineRef:
+    name: dashboard-test-pipeline

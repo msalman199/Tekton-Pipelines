@@ -1,0 +1,491 @@
+Lab 6: Tekton Dashboards
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure the Tekton Dashboard on a Kubernetes cluster
+Connect the dashboard to your Kubernetes cluster and access the web interface
+Navigate the Tekton Dashboard to view pipeline executions, task runs, and logs
+Monitor pipeline status and troubleshoot issues using the dashboard interface
+Understand how to use the dashboard for pipeline management and visualization
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with kubectl command-line tool
+Knowledge of Tekton Pipelines from previous labs
+Understanding of YAML configuration files
+Basic Linux command-line skills
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Task 1: Install and Configure Tekton Dashboard
+Subtask 1.1: Set Up the Environment
+First, we need to install the necessary tools and set up our Kubernetes environment.
+
+Step 1: Update the system and install required packages
+
+sudo apt update && sudo apt upgrade -y
+sudo apt install -y curl wget apt-transport-https ca-certificates gnupg lsb-release
+Step 2: Install Docker
+
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+sudo usermod -aG docker $USER
+newgrp docker
+Step 3: Install kubectl
+
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+Step 4: Install kind (Kubernetes in Docker)
+
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+Subtask 1.2: Create Kubernetes Cluster
+Step 1: Create a kind cluster configuration file
+
+cat << EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 80
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 443
+    protocol: TCP
+  - containerPort: 9097
+    hostPort: 9097
+    protocol: TCP
+EOF
+Step 2: Create the Kubernetes cluster
+
+kind create cluster --config=kind-config.yaml --name=tekton-lab
+Step 3: Verify cluster is running
+
+kubectl cluster-info
+kubectl get nodes
+Subtask 1.3: Install Tekton Pipelines
+Step 1: Install Tekton Pipelines
+
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+Step 2: Wait for Tekton Pipelines to be ready
+
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+Step 3: Verify Tekton Pipelines installation
+
+kubectl get pods -n tekton-pipelines
+Subtask 1.4: Install Tekton Dashboard
+Step 1: Install the Tekton Dashboard
+
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/dashboard/latest/release.yaml
+Step 2: Wait for the dashboard to be ready
+
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+Step 3: Verify dashboard installation
+
+kubectl get pods -n tekton-pipelines | grep dashboard
+kubectl get svc -n tekton-pipelines | grep dashboard
+Subtask 1.5: Configure Dashboard Access
+Step 1: Create a service to expose the dashboard
+
+cat << EOF > dashboard-service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: tekton-dashboard-external
+  namespace: tekton-pipelines
+spec:
+  type: NodePort
+  ports:
+  - port: 9097
+    targetPort: 9097
+    nodePort: 30080
+  selector:
+    app.kubernetes.io/name: dashboard
+    app.kubernetes.io/component: dashboard
+    app.kubernetes.io/part-of: tekton-dashboard
+EOF
+Step 2: Apply the service configuration
+
+kubectl apply -f dashboard-service.yaml
+Step 3: Verify the service is created
+
+kubectl get svc -n tekton-pipelines tekton-dashboard-external
+Task 2: Connect to the Kubernetes Cluster
+Subtask 2.1: Set Up Port Forwarding
+Step 1: Set up port forwarding to access the dashboard
+
+kubectl port-forward -n tekton-pipelines svc/tekton-dashboard 9097:9097 --address=0.0.0.0 &
+Step 2: Verify port forwarding is working
+
+netstat -tlnp | grep 9097
+Step 3: Test dashboard connectivity
+
+curl -I http://localhost:9097
+Subtask 2.2: Create Sample Pipeline Resources
+Before accessing the dashboard, let's create some pipeline resources to visualize.
+
+Step 1: Create a simple task
+
+cat << EOF > hello-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-world-task
+spec:
+  steps:
+  - name: hello
+    image: ubuntu
+    command:
+    - echo
+    args:
+    - "Hello World from Tekton!"
+  - name: system-info
+    image: ubuntu
+    command:
+    - /bin/bash
+    args:
+    - -c
+    - |
+      echo "System Information:"
+      echo "Date: $(date)"
+      echo "Hostname: $(hostname)"
+      echo "User: $(whoami)"
+      sleep 10
+EOF
+Step 2: Create a pipeline
+
+cat << EOF > hello-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: hello-world-pipeline
+spec:
+  tasks:
+  - name: hello-task
+    taskRef:
+      name: hello-world-task
+  - name: goodbye-task
+    runAfter:
+    - hello-task
+    taskSpec:
+      steps:
+      - name: goodbye
+        image: ubuntu
+        command:
+        - echo
+        args:
+        - "Goodbye from Tekton Pipeline!"
+EOF
+Step 3: Apply the resources
+
+kubectl apply -f hello-task.yaml
+kubectl apply -f hello-pipeline.yaml
+Step 4: Verify resources are created
+
+kubectl get tasks
+kubectl get pipelines
+Subtask 2.3: Run Sample Pipeline
+Step 1: Create a PipelineRun
+
+cat << EOF > hello-pipelinerun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: hello-world-run-$(date +%s)
+spec:
+  pipelineRef:
+    name: hello-world-pipeline
+EOF
+Step 2: Execute the pipeline
+
+kubectl apply -f hello-pipelinerun.yaml
+Step 3: Check pipeline execution status
+
+kubectl get pipelineruns
+kubectl get taskruns
+Task 3: View Pipeline Execution and Logs Through the Dashboard
+Subtask 3.1: Access the Tekton Dashboard
+Step 1: Open a web browser and navigate to the dashboard
+
+Since we're working on a single machine, we'll use a text-based browser to demonstrate dashboard access:
+
+# Install a text-based browser for demonstration
+sudo apt install -y lynx
+
+# Access the dashboard
+lynx http://localhost:9097
+For a full graphical experience, you would typically access http://localhost:9097 in a web browser.
+
+Step 2: Verify dashboard is accessible
+
+curl -s http://localhost:9097 | grep -i "tekton"
+Subtask 3.2: Navigate Dashboard Features
+Step 1: Create a script to demonstrate dashboard API endpoints
+
+cat << EOF > dashboard-demo.sh
+#!/bin/bash
+
+echo "=== Tekton Dashboard API Demo ==="
+echo
+
+echo "1. Dashboard Health Check:"
+curl -s http://localhost:9097/health | jq . 2>/dev/null || curl -s http://localhost:9097/health
+echo
+
+echo "2. List Pipelines:"
+curl -s http://localhost:9097/v1/namespaces/default/pipelines | jq . 2>/dev/null || curl -s http://localhost:9097/v1/namespaces/default/pipelines
+echo
+
+echo "3. List PipelineRuns:"
+curl -s http://localhost:9097/v1/namespaces/default/pipelineruns | jq . 2>/dev/null || curl -s http://localhost:9097/v1/namespaces/default/pipelineruns
+echo
+
+echo "4. List Tasks:"
+curl -s http://localhost:9097/v1/namespaces/default/tasks | jq . 2>/dev/null || curl -s http://localhost:9097/v1/namespaces/default/tasks
+echo
+
+echo "5. List TaskRuns:"
+curl -s http://localhost:9097/v1/namespaces/default/taskruns | jq . 2>/dev/null || curl -s http://localhost:9097/v1/namespaces/default/taskruns
+echo
+EOF
+
+chmod +x dashboard-demo.sh
+Step 2: Install jq for JSON parsing (optional)
+
+sudo apt install -y jq
+Step 3: Run the dashboard demo
+
+./dashboard-demo.sh
+Subtask 3.3: Monitor Pipeline Execution
+Step 1: Create multiple pipeline runs for monitoring
+
+for i in {1..3}; do
+  cat << EOF > pipelinerun-$i.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: hello-world-run-$i-$(date +%s)
+spec:
+  pipelineRef:
+    name: hello-world-pipeline
+EOF
+  kubectl apply -f pipelinerun-$i.yaml
+  sleep 5
+done
+Step 2: Monitor pipeline runs through kubectl
+
+watch -n 2 'kubectl get pipelineruns'
+Press Ctrl+C to stop watching.
+
+Step 3: Get detailed information about a specific pipeline run
+
+# Get the name of the latest pipeline run
+LATEST_RUN=$(kubectl get pipelineruns --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}')
+echo "Latest Pipeline Run: $LATEST_RUN"
+
+# Get detailed information
+kubectl describe pipelinerun $LATEST_RUN
+Subtask 3.4: View Logs Through Dashboard API
+Step 1: Create a log viewer script
+
+cat << EOF > view-logs.sh
+#!/bin/bash
+
+echo "=== Pipeline Run Logs ==="
+
+# Get the latest pipeline run
+LATEST_RUN=\$(kubectl get pipelineruns --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}')
+echo "Viewing logs for Pipeline Run: \$LATEST_RUN"
+echo
+
+# Get task runs for this pipeline run
+TASK_RUNS=\$(kubectl get taskruns -l tekton.dev/pipelineRun=\$LATEST_RUN -o jsonpath='{.items[*].metadata.name}')
+
+for TASK_RUN in \$TASK_RUNS; do
+    echo "=== Task Run: \$TASK_RUN ==="
+    kubectl logs -l tekton.dev/taskRun=\$TASK_RUN --all-containers=true
+    echo
+done
+EOF
+
+chmod +x view-logs.sh
+Step 2: Execute the log viewer
+
+./view-logs.sh
+Step 3: Access logs through dashboard API
+
+# Get pipeline run logs via API
+LATEST_RUN=$(kubectl get pipelineruns --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}')
+curl -s "http://localhost:9097/v1/namespaces/default/pipelineruns/$LATEST_RUN/logs"
+Subtask 3.5: Dashboard Features Exploration
+Step 1: Create a comprehensive monitoring script
+
+cat << EOF > dashboard-monitor.sh
+#!/bin/bash
+
+echo "=== Tekton Dashboard Monitoring ==="
+echo "Dashboard URL: http://localhost:9097"
+echo
+
+echo "1. Cluster Information:"
+kubectl cluster-info
+echo
+
+echo "2. Tekton Components Status:"
+kubectl get pods -n tekton-pipelines
+echo
+
+echo "3. Available Pipelines:"
+kubectl get pipelines
+echo
+
+echo "4. Recent Pipeline Runs:"
+kubectl get pipelineruns --sort-by=.metadata.creationTimestamp
+echo
+
+echo "5. Task Runs Status:"
+kubectl get taskruns --sort-by=.metadata.creationTimestamp
+echo
+
+echo "6. Dashboard Service Status:"
+kubectl get svc -n tekton-pipelines | grep dashboard
+echo
+
+echo "7. Dashboard Endpoints:"
+echo "  - Main Dashboard: http://localhost:9097"
+echo "  - API Health: http://localhost:9097/health"
+echo "  - Pipelines API: http://localhost:9097/v1/namespaces/default/pipelines"
+echo "  - PipelineRuns API: http://localhost:9097/v1/namespaces/default/pipelineruns"
+echo
+EOF
+
+chmod +x dashboard-monitor.sh
+Step 2: Run the monitoring script
+
+./dashboard-monitor.sh
+Step 3: Test dashboard responsiveness
+
+echo "Testing dashboard endpoints..."
+curl -w "Response time: %{time_total}s\n" -s -o /dev/null http://localhost:9097/health
+curl -w "Response time: %{time_total}s\n" -s -o /dev/null http://localhost:9097/v1/namespaces/default/pipelines
+Troubleshooting Tips
+Common Issues and Solutions
+Issue 1: Dashboard not accessible
+
+# Check if port forwarding is running
+ps aux | grep "port-forward"
+
+# Restart port forwarding if needed
+pkill -f "port-forward"
+kubectl port-forward -n tekton-pipelines svc/tekton-dashboard 9097:9097 --address=0.0.0.0 &
+Issue 2: Pipeline runs not showing
+
+# Check if pipelines are in the correct namespace
+kubectl get pipelines --all-namespaces
+kubectl get pipelineruns --all-namespaces
+
+# Verify dashboard has proper permissions
+kubectl get clusterrolebinding | grep dashboard
+Issue 3: Dashboard pods not running
+
+# Check dashboard pod status
+kubectl get pods -n tekton-pipelines | grep dashboard
+
+# Check pod logs for errors
+kubectl logs -n tekton-pipelines -l app.kubernetes.io/name=dashboard
+Issue 4: API endpoints returning errors
+
+# Check dashboard service
+kubectl describe svc -n tekton-pipelines tekton-dashboard
+
+# Verify cluster connectivity
+kubectl get --raw /api/v1/namespaces/tekton-pipelines/services
+Verification Steps
+Step 1: Verify all components are running
+
+echo "=== Final Verification ==="
+echo "1. Kubernetes cluster status:"
+kubectl get nodes
+
+echo "2. Tekton components:"
+kubectl get pods -n tekton-pipelines
+
+echo "3. Dashboard accessibility:"
+curl -I http://localhost:9097
+
+echo "4. Sample resources:"
+kubectl get pipelines,tasks,pipelineruns,taskruns
+
+echo "5. Dashboard API endpoints:"
+curl -s http://localhost:9097/health | head -5
+Step 2: Create a final test pipeline
+
+cat << EOF > final-test-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: dashboard-test-pipeline
+spec:
+  tasks:
+  - name: test-task
+    taskSpec:
+      steps:
+      - name: test-step
+        image: ubuntu
+        command:
+        - /bin/bash
+        args:
+        - -c
+        - |
+          echo "Testing Tekton Dashboard Integration"
+          echo "Pipeline executed at: \$(date)"
+          echo "Dashboard should show this execution"
+          sleep 5
+          echo "Test completed successfully"
+---
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: dashboard-test-run-$(date +%s)
+spec:
+  pipelineRef:
+    name: dashboard-test-pipeline
+EOF
+
+kubectl apply -f final-test-pipeline.yaml
+Step 3: Monitor the test execution
+
+# Wait for completion
+kubectl wait --for=condition=Succeeded pipelinerun -l tekton.dev/pipeline=dashboard-test-pipeline --timeout=120s
+
+# Check results
+kubectl get pipelinerun -l tekton.dev/pipeline=dashboard-test-pipeline
+Conclusion
+In this lab, you have successfully:
+
+Installed and configured the Tekton Dashboard on a Kubernetes cluster, providing a web-based interface for pipeline management
+Connected the dashboard to your Kubernetes cluster and established proper access through port forwarding
+Explored dashboard features including pipeline visualization, execution monitoring, and log viewing capabilities
+Created and executed sample pipelines to demonstrate dashboard functionality
+Learned to troubleshoot common dashboard issues and verify proper installation
+The Tekton Dashboard provides a powerful visual interface for managing CI/CD pipelines, making it easier to monitor pipeline executions, debug issues, and understand the flow of your automated processes. This graphical interface complements the command-line tools and provides an intuitive way to work with Tekton resources.
+
+Key takeaways:
+
+The dashboard offers real-time monitoring of pipeline executions
+API endpoints provide programmatic access to pipeline data
+Log viewing capabilities help with debugging and monitoring
+The web interface makes Tekton more accessible to team members who prefer graphical tools
+You can now use the Tekton Dashboard to visualize and manage your CI/CD pipelines effectively, providing better visibility into your automation workflows and improving your team's ability to monitor and troubleshoot pipeline executions.
