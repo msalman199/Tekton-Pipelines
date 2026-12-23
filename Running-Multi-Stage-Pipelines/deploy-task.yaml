@@ -1,0 +1,41 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-task
+spec:
+  description: Deploy application to staging environment
+  params:
+    - name: environment
+      description: Target deployment environment
+      type: string
+      default: "staging"
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  steps:
+    - name: deploy
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Deploying to $(params.environment) environment..."
+        
+        # Simulate deployment process
+        echo "Checking deployment prerequisites..."
+        sleep 2
+        
+        echo "Deploying application package..."
+        if [ -f "app-package.tar.gz" ]; then
+          echo "Package found, proceeding with deployment"
+          sleep 3
+          echo "Application deployed successfully to $(params.environment)"
+        else
+          echo "Package not found, deployment failed"
+          exit 1
+        fi
+        
+        echo "Deployment verification..."
+        echo "Application is running on $(params.environment) environment"
+        echo "Deployment completed at $(date)"

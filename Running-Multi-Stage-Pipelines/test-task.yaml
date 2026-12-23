@@ -1,0 +1,48 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-task
+spec:
+  description: Run unit tests
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: test-status
+      description: Status of the test execution
+  steps:
+    - name: unit-tests
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Installing test dependencies..."
+        pip install -r requirements.txt
+        
+        echo "Running unit tests..."
+        python -m pytest test_app.py -v
+        
+        echo "All tests passed successfully"
+        echo -n "passed" | tee $(results.test-status.path)
+    
+    - name: integration-tests
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Running integration tests..."
+        python app.py > output.txt
+        
+        if grep -q "Hello, World" output.txt; then
+          echo "Integration test passed"
+        else
+          echo "Integration test failed"
+          exit 1
+        fi
+        
+        echo "Integration tests completed successfully"
+

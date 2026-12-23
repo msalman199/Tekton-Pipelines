@@ -1,0 +1,34 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: package-task
+spec:
+  description: Package application into container image
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: image-digest
+      description: Digest of the built image
+  steps:
+    - name: build-image
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Packaging application..."
+        echo "Creating deployment package..."
+        
+        # Create a tar package (simulating container build)
+        tar -czf app-package.tar.gz *.py requirements.txt Dockerfile
+        
+        echo "Application packaged successfully"
+        echo "Package size:"
+        ls -lh app-package.tar.gz
+        
+        # Simulate image digest
+        echo -n "sha256:$(date +%s | sha256sum | cut -d' ' -f1)" | tee $(results.image-digest.path)
+        
+        echo "Container image simulation completed"

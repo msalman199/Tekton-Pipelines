@@ -1,0 +1,898 @@
+Lab 11: Running Multi-Stage Pipelines
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand the concept and benefits of multi-stage pipelines in Tekton
+Design and create complex multi-stage pipelines with multiple tasks
+Configure pipeline stages with dependencies and proper sequencing
+Execute and monitor multi-stage pipeline runs
+Troubleshoot common issues in multi-stage pipeline execution
+Implement best practices for pipeline organization and resource management
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML syntax and structure
+Basic knowledge of containerization and Docker concepts
+Understanding of CI/CD pipeline concepts
+Completion of previous Tekton labs or equivalent knowledge
+Basic Linux command-line experience
+Lab Environment Setup
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click "Start Lab" to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required components during this lab.
+
+Task 1: Environment Preparation and Tool Installation
+Subtask 1.1: Install Required Tools
+First, let's install all the necessary tools on your Linux machine.
+
+# Update the system
+sudo apt update && sudo apt upgrade -y
+
+# Install curl, wget, and other utilities
+sudo apt install -y curl wget git vim nano
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 1.2: Install Kubernetes (Kind)
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# Install Kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Create a Kind cluster
+kind create cluster --name tekton-lab
+
+# Verify cluster is running
+kubectl cluster-info --context kind-tekton-lab
+Subtask 1.3: Install Tekton Pipelines
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Install Tekton CLI (tkn)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+
+# Verify Tekton installation
+tkn version
+kubectl get pods -n tekton-pipelines
+Task 2: Create a Multi-Stage Pipeline in Tekton
+Subtask 2.1: Design the Pipeline Architecture
+Let's create a comprehensive multi-stage pipeline that simulates a real-world application deployment process. Our pipeline will have the following stages:
+
+Source Stage: Clone source code
+Build Stage: Build the application
+Test Stage: Run unit tests
+Security Stage: Perform security scanning
+Package Stage: Create container image
+Deploy Stage: Deploy to staging environment
+Subtask 2.2: Create Pipeline Tasks
+First, let's create individual tasks for each stage:
+
+# Create a directory for our pipeline resources
+mkdir -p ~/tekton-multistage-lab
+cd ~/tekton-multistage-lab
+Create the source-clone-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: source-clone-task
+spec:
+  description: Clone source code from repository
+  params:
+    - name: url
+      description: Repository URL to clone
+      type: string
+    - name: revision
+      description: Git revision to checkout
+      type: string
+      default: "main"
+  workspaces:
+    - name: source
+      description: Workspace for source code
+  steps:
+    - name: clone
+      image: alpine/git:latest
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Cloning repository: $(params.url)"
+        echo "Revision: $(params.revision)"
+        
+        # Simulate cloning (since we don't have a real repo)
+        mkdir -p $(workspaces.source.path)/app
+        cd $(workspaces.source.path)/app
+        
+        # Create a sample application structure
+        cat > app.py << 'EOF'
+        #!/usr/bin/env python3
+        def hello_world():
+            return "Hello, World from Multi-Stage Pipeline!"
+        
+        if __name__ == "__main__":
+            print(hello_world())
+        EOF
+        
+        cat > requirements.txt << 'EOF'
+        flask==2.3.3
+        pytest==7.4.2
+        EOF
+        
+        cat > test_app.py << 'EOF'
+        import app
+        
+        def test_hello_world():
+            result = app.hello_world()
+            assert "Hello, World" in result
+            assert "Multi-Stage Pipeline" in result
+        EOF
+        
+        cat > Dockerfile << 'EOF'
+        FROM python:3.9-slim
+        WORKDIR /app
+        COPY requirements.txt .
+        RUN pip install -r requirements.txt
+        COPY app.py .
+        CMD ["python", "app.py"]
+        EOF
+        
+        echo "Source code prepared successfully"
+        ls -la $(workspaces.source.path)/app/
+Create the build-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-task
+spec:
+  description: Build the application
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: build-status
+      description: Status of the build process
+  steps:
+    - name: compile
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Starting build process..."
+        echo "Installing dependencies..."
+        pip install -r requirements.txt
+        
+        echo "Compiling Python bytecode..."
+        python -m py_compile app.py
+        
+        echo "Build completed successfully"
+        echo -n "success" | tee $(results.build-status.path)
+        
+        # Create build artifacts
+        mkdir -p build/
+        cp *.py build/
+        cp requirements.txt build/
+        cp Dockerfile build/
+        
+        echo "Build artifacts created in build/ directory"
+        ls -la build/
+Create the test-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-task
+spec:
+  description: Run unit tests
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: test-status
+      description: Status of the test execution
+  steps:
+    - name: unit-tests
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Installing test dependencies..."
+        pip install -r requirements.txt
+        
+        echo "Running unit tests..."
+        python -m pytest test_app.py -v
+        
+        echo "All tests passed successfully"
+        echo -n "passed" | tee $(results.test-status.path)
+    
+    - name: integration-tests
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Running integration tests..."
+        python app.py > output.txt
+        
+        if grep -q "Hello, World" output.txt; then
+          echo "Integration test passed"
+        else
+          echo "Integration test failed"
+          exit 1
+        fi
+        
+        echo "Integration tests completed successfully"
+Create the security-scan-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: security-scan-task
+spec:
+  description: Perform security scanning
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: security-status
+      description: Status of security scan
+  steps:
+    - name: dependency-check
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Performing dependency security check..."
+        pip install safety
+        
+        # Check for known security vulnerabilities
+        safety check -r requirements.txt || echo "Security warnings found but continuing..."
+        
+        echo "Dependency check completed"
+    
+    - name: code-scan
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Performing basic code security scan..."
+        
+        # Simple security checks
+        if grep -r "password\|secret\|key" *.py; then
+          echo "Warning: Potential hardcoded secrets found"
+        else
+          echo "No obvious security issues found in code"
+        fi
+        
+        echo "Code security scan completed"
+        echo -n "clean" | tee $(results.security-status.path)
+Create the package-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: package-task
+spec:
+  description: Package application into container image
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: image-digest
+      description: Digest of the built image
+  steps:
+    - name: build-image
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Packaging application..."
+        echo "Creating deployment package..."
+        
+        # Create a tar package (simulating container build)
+        tar -czf app-package.tar.gz *.py requirements.txt Dockerfile
+        
+        echo "Application packaged successfully"
+        echo "Package size:"
+        ls -lh app-package.tar.gz
+        
+        # Simulate image digest
+        echo -n "sha256:$(date +%s | sha256sum | cut -d' ' -f1)" | tee $(results.image-digest.path)
+        
+        echo "Container image simulation completed"
+Create the deploy-task.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-task
+spec:
+  description: Deploy application to staging environment
+  params:
+    - name: environment
+      description: Target deployment environment
+      type: string
+      default: "staging"
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  steps:
+    - name: deploy
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Deploying to $(params.environment) environment..."
+        
+        # Simulate deployment process
+        echo "Checking deployment prerequisites..."
+        sleep 2
+        
+        echo "Deploying application package..."
+        if [ -f "app-package.tar.gz" ]; then
+          echo "Package found, proceeding with deployment"
+          sleep 3
+          echo "Application deployed successfully to $(params.environment)"
+        else
+          echo "Package not found, deployment failed"
+          exit 1
+        fi
+        
+        echo "Deployment verification..."
+        echo "Application is running on $(params.environment) environment"
+        echo "Deployment completed at $(date)"
+Subtask 2.3: Apply the Tasks to Kubernetes
+# Apply all tasks to the cluster
+kubectl apply -f source-clone-task.yaml
+kubectl apply -f build-task.yaml
+kubectl apply -f test-task.yaml
+kubectl apply -f security-scan-task.yaml
+kubectl apply -f package-task.yaml
+kubectl apply -f deploy-task.yaml
+
+# Verify tasks are created
+tkn task list
+Task 3: Configure Each Stage with Its Own Set of Tasks
+Subtask 3.1: Create the Multi-Stage Pipeline
+Create the multi-stage-pipeline.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: multi-stage-pipeline
+spec:
+  description: A comprehensive multi-stage pipeline for application deployment
+  params:
+    - name: repo-url
+      description: Repository URL
+      type: string
+      default: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      description: Git revision to build
+      type: string
+      default: "main"
+    - name: target-environment
+      description: Target deployment environment
+      type: string
+      default: "staging"
+  
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  
+  tasks:
+    # Stage 1: Source
+    - name: clone-source
+      taskRef:
+        name: source-clone-task
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.git-revision)
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 2: Build
+    - name: build-app
+      taskRef:
+        name: build-task
+      runAfter:
+        - clone-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 3: Test (runs in parallel with security scan)
+    - name: run-tests
+      taskRef:
+        name: test-task
+      runAfter:
+        - build-app
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 4: Security Scan (runs in parallel with tests)
+    - name: security-scan
+      taskRef:
+        name: security-scan-task
+      runAfter:
+        - build-app
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 5: Package (waits for both tests and security scan)
+    - name: package-app
+      taskRef:
+        name: package-task
+      runAfter:
+        - run-tests
+        - security-scan
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 6: Deploy
+    - name: deploy-app
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - package-app
+      params:
+        - name: environment
+          value: $(params.target-environment)
+      workspaces:
+        - name: source
+          workspace: shared-data
+  
+  finally:
+    - name: cleanup
+      taskSpec:
+        steps:
+          - name: cleanup-workspace
+            image: alpine:latest
+            script: |
+              #!/bin/sh
+              echo "Pipeline execution completed"
+              echo "Performing cleanup operations..."
+              echo "Cleanup completed at $(date)"
+Subtask 3.2: Create Pipeline Resources
+Create a persistent-volume.yaml for workspace storage:
+
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: pipeline-pv
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes:
+    - ReadWriteOnce
+  persistentVolumeReclaimPolicy: Retain
+  storageClassName: manual
+  hostPath:
+    path: /tmp/pipeline-data
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pipeline-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+  storageClassName: manual
+Subtask 3.3: Apply Pipeline Configuration
+# Apply the pipeline and storage resources
+kubectl apply -f persistent-volume.yaml
+kubectl apply -f multi-stage-pipeline.yaml
+
+# Verify pipeline creation
+tkn pipeline list
+tkn pipeline describe multi-stage-pipeline
+Task 4: Test the Execution of Multi-Stage Pipelines
+Subtask 4.1: Create and Execute a Pipeline Run
+Create a pipeline-run.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: multi-stage-run-1
+spec:
+  pipelineRef:
+    name: multi-stage-pipeline
+  params:
+    - name: repo-url
+      value: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      value: "main"
+    - name: target-environment
+      value: "staging"
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-pvc
+Execute the pipeline:
+
+# Apply the pipeline run
+kubectl apply -f pipeline-run.yaml
+
+# Monitor the pipeline execution
+tkn pipelinerun logs multi-stage-run-1 -f
+
+# Check pipeline run status
+tkn pipelinerun list
+tkn pipelinerun describe multi-stage-run-1
+Subtask 4.2: Monitor Pipeline Execution
+# Watch pipeline run progress in real-time
+watch -n 5 'tkn pipelinerun list'
+
+# Get detailed status of each task
+kubectl get pods -l tekton.dev/pipelineRun=multi-stage-run-1
+
+# Check individual task logs
+tkn taskrun logs --last -f
+
+# View pipeline run results
+tkn pipelinerun describe multi-stage-run-1
+Subtask 4.3: Create Additional Pipeline Runs with Different Parameters
+Create pipeline-run-production.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: multi-stage-run-prod
+spec:
+  pipelineRef:
+    name: multi-stage-pipeline
+  params:
+    - name: repo-url
+      value: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      value: "release-v1.0"
+    - name: target-environment
+      value: "production"
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-pvc
+Execute multiple pipeline runs:
+
+# Run production pipeline
+kubectl apply -f pipeline-run-production.yaml
+
+# Create a quick development run using CLI
+tkn pipeline start multi-stage-pipeline \
+  --param repo-url="https://github.com/example/sample-app.git" \
+  --param git-revision="develop" \
+  --param target-environment="development" \
+  --workspace name=shared-data,claimName=pipeline-pvc \
+  --showlog
+
+# List all pipeline runs
+tkn pipelinerun list
+Subtask 4.4: Analyze Pipeline Performance and Results
+# Get detailed pipeline run information
+tkn pipelinerun describe multi-stage-run-1
+
+# Check task execution times
+kubectl get taskruns -l tekton.dev/pipelineRun=multi-stage-run-1 \
+  -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[0].status,START:.status.startTime,COMPLETION:.status.completionTime
+
+# View pipeline run metrics
+echo "Pipeline Run Summary:"
+echo "===================="
+tkn pipelinerun list | head -5
+
+# Check workspace usage
+kubectl describe pvc pipeline-pvc
+Subtask 4.5: Troubleshooting and Debugging
+Create a debug-pipeline-run.yaml with verbose logging:
+
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: debug-pipeline-run
+spec:
+  pipelineRef:
+    name: multi-stage-pipeline
+  params:
+    - name: repo-url
+      value: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      value: "main"
+    - name: target-environment
+      value: "debug"
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-pvc
+  podTemplate:
+    securityContext:
+      runAsUser: 0
+Debug commands:
+
+# Apply debug pipeline run
+kubectl apply -f debug-pipeline-run.yaml
+
+# Get detailed pod information
+kubectl get pods -l tekton.dev/pipelineRun=debug-pipeline-run -o wide
+
+# Check events for troubleshooting
+kubectl get events --sort-by=.metadata.creationTimestamp
+
+# Inspect failed tasks (if any)
+tkn taskrun list | grep -i failed
+
+# Get logs from specific task
+kubectl logs -l tekton.dev/task=build-task --tail=50
+Advanced Pipeline Features
+Subtask 4.6: Implement Conditional Execution
+Create conditional-pipeline.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-pipeline
+spec:
+  params:
+    - name: deploy-to-prod
+      description: Whether to deploy to production
+      type: string
+      default: "false"
+  
+  workspaces:
+    - name: shared-data
+  
+  tasks:
+    - name: build-and-test
+      taskRef:
+        name: build-task
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: deploy-staging
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - build-and-test
+      params:
+        - name: environment
+          value: "staging"
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: deploy-production
+      when:
+        - input: "$(params.deploy-to-prod)"
+          operator: in
+          values: ["true", "yes"]
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - deploy-staging
+      params:
+        - name: environment
+          value: "production"
+      workspaces:
+        - name: source
+          workspace: shared-data
+Subtask 4.7: Pipeline with Matrix Execution
+Create matrix-pipeline.yaml:
+
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: matrix-test-pipeline
+spec:
+  workspaces:
+    - name: shared-data
+  
+  tasks:
+    - name: setup
+      taskRef:
+        name: source-clone-task
+      params:
+        - name: url
+          value: "https://github.com/example/sample-app.git"
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: test-matrix
+      runAfter:
+        - setup
+      matrix:
+        params:
+          - name: python-version
+            value:
+              - "3.8"
+              - "3.9"
+              - "3.10"
+      taskSpec:
+        params:
+          - name: python-version
+        workspaces:
+          - name: source
+        steps:
+          - name: test
+            image: python:$(params.python-version)-slim
+            script: |
+              #!/bin/bash
+              cd $(workspaces.source.path)/app
+              echo "Testing with Python $(params.python-version)"
+              python --version
+              pip install -r requirements.txt
+              python -m pytest test_app.py -v
+      workspaces:
+        - name: source
+          workspace: shared-data
+Apply and test advanced features:
+
+# Apply conditional pipeline
+kubectl apply -f conditional-pipeline.yaml
+
+# Test conditional execution
+tkn pipeline start conditional-pipeline \
+  --param deploy-to-prod="true" \
+  --workspace name=shared-data,claimName=pipeline-pvc \
+  --showlog
+
+# Apply matrix pipeline
+kubectl apply -f matrix-pipeline.yaml
+
+# Run matrix pipeline
+tkn pipeline start matrix-test-pipeline \
+  --workspace name=shared-data,claimName=pipeline-pvc \
+  --showlog
+Verification and Testing
+Final Verification Commands
+# List all pipelines
+echo "=== Available Pipelines ==="
+tkn pipeline list
+
+# List all pipeline runs
+echo "=== Pipeline Runs ==="
+tkn pipelinerun list
+
+# Check cluster resources
+echo "=== Cluster Resources ==="
+kubectl get all -l app.kubernetes.io/part-of=tekton-pipelines
+
+# Verify workspace usage
+echo "=== Workspace Status ==="
+kubectl get pv,pvc
+
+# Final status check
+echo "=== Final Status ==="
+tkn pipelinerun describe multi-stage-run-1 | grep -A 10 "Status"
+Troubleshooting Common Issues
+Issue 1: Pipeline Run Stuck in Pending State
+# Check pod status
+kubectl get pods -l tekton.dev/pipelineRun=multi-stage-run-1
+
+# Check events
+kubectl describe pipelinerun multi-stage-run-1
+
+# Check PVC binding
+kubectl describe pvc pipeline-pvc
+Issue 2: Task Failures
+# Get failed task details
+tkn taskrun list | grep -i failed
+
+# Check task logs
+tkn taskrun logs <failed-taskrun-name>
+
+# Inspect task definition
+tkn task describe <task-name>
+Issue 3: Workspace Issues
+# Check PV/PVC status
+kubectl get pv,pvc
+
+# Verify workspace permissions
+kubectl describe pod <pod-name>
+
+# Check storage class
+kubectl get storageclass
+Best Practices and Optimization
+Performance Optimization
+Parallel Execution: Use runAfter strategically to enable parallel task execution
+Resource Limits: Set appropriate resource requests and limits for tasks
+Workspace Management: Use appropriate workspace types for different scenarios
+Image Optimization: Use lightweight base images for faster startup times
+Security Best Practices
+Least Privilege: Run tasks with minimal required permissions
+Secret Management: Use Kubernetes secrets for sensitive data
+Image Security: Use trusted base images and scan for vulnerabilities
+Network Policies: Implement network policies to restrict communication
+Monitoring and Observability
+# Set up basic monitoring
+kubectl create namespace monitoring
+
+# Create a simple monitoring script
+cat > monitor-pipelines.sh << 'EOF'
+#!/bin/bash
+echo "Pipeline Monitoring Dashboard"
+echo "============================"
+echo "Active Pipeline Runs:"
+tkn pipelinerun list | grep -E "(Running|Pending)"
+echo ""
+echo "Recent Completions:"
+tkn pipelinerun list | head -5
+echo ""
+echo "Resource Usage:"
+kubectl top pods -l app.kubernetes.io/part-of=tekton-pipelines 2>/dev/null || echo "Metrics not available"
+EOF
+
+chmod +x monitor-pipelines.sh
+./monitor-pipelines.sh
+Cleanup
+# Clean up pipeline runs
+kubectl delete pipelinerun --all
+
+# Clean up pipelines and tasks
+kubectl delete pipeline --all
+kubectl delete task --all
+
+# Clean up storage
+kubectl delete pvc pipeline-pvc
+kubectl delete pv pipeline-pv
+
+# Remove Kind cluster (optional)
+# kind delete cluster --name tekton-lab
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Designed and Created Multi-Stage Pipelines: You built a complex pipeline with six distinct stages (source, build, test, security, package, deploy) that demonstrates real-world CI/CD workflows.
+
+Configured Pipeline Stages: Each stage was configured with specific tasks, dependencies, and execution order, including parallel execution where appropriate.
+
+Implemented Advanced Features: You explored conditional execution, matrix builds, and pipeline parameterization to create flexible and reusable pipelines.
+
+Executed and Monitored Pipelines: You ran multiple pipeline instances with different parameters and learned how to monitor, debug, and troubleshoot pipeline executions.
+
+Applied Best Practices: You implemented security considerations, performance optimizations, and proper resource management.
+
+Why This Matters: Multi-stage pipelines are essential for modern software development and deployment practices. They provide:
+
+Automated Quality Gates: Each stage acts as a quality checkpoint
+Parallel Processing: Improved efficiency through concurrent task execution
+Traceability: Clear visibility into each step of the deployment process
+Consistency: Repeatable and reliable deployment processes
+Scalability: Ability to handle complex workflows across multiple environments
+The skills you've developed in this lab are directly applicable to enterprise CI/CD implementations, where multi-stage pipelines are the foundation of reliable software delivery. You now understand how to design, implement, and manage complex pipeline workflows that can scale with your organization's needs.
+
+This knowledge prepares you for advanced DevOps practices and positions you to implement robust CI/CD solutions in production environments using open-source tools like Tekton.

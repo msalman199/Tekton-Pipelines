@@ -1,0 +1,103 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: multi-stage-pipeline
+spec:
+  description: A comprehensive multi-stage pipeline for application deployment
+  params:
+    - name: repo-url
+      description: Repository URL
+      type: string
+      default: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      description: Git revision to build
+      type: string
+      default: "main"
+    - name: target-environment
+      description: Target deployment environment
+      type: string
+      default: "staging"
+  
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  
+  tasks:
+    # Stage 1: Source
+    - name: clone-source
+      taskRef:
+        name: source-clone-task
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.git-revision)
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 2: Build
+    - name: build-app
+      taskRef:
+        name: build-task
+      runAfter:
+        - clone-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 3: Test (runs in parallel with security scan)
+    - name: run-tests
+      taskRef:
+        name: test-task
+      runAfter:
+        - build-app
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 4: Security Scan (runs in parallel with tests)
+    - name: security-scan
+      taskRef:
+        name: security-scan-task
+      runAfter:
+        - build-app
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 5: Package (waits for both tests and security scan)
+    - name: package-app
+      taskRef:
+        name: package-task
+      runAfter:
+        - run-tests
+        - security-scan
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    # Stage 6: Deploy
+    - name: deploy-app
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - package-app
+      params:
+        - name: environment
+          value: $(params.target-environment)
+      workspaces:
+        - name: source
+          workspace: shared-data
+  
+  finally:
+    - name: cleanup
+      taskSpec:
+        steps:
+          - name: cleanup-workspace
+            image: alpine:latest
+            script: |
+              #!/bin/sh
+              echo "Pipeline execution completed"
+              echo "Performing cleanup operations..."
+              echo "Cleanup completed at $(date)"

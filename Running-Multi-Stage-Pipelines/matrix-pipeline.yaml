@@ -1,0 +1,48 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: matrix-test-pipeline
+spec:
+  workspaces:
+    - name: shared-data
+  
+  tasks:
+    - name: setup
+      taskRef:
+        name: source-clone-task
+      params:
+        - name: url
+          value: "https://github.com/example/sample-app.git"
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: test-matrix
+      runAfter:
+        - setup
+      matrix:
+        params:
+          - name: python-version
+            value:
+              - "3.8"
+              - "3.9"
+              - "3.10"
+      taskSpec:
+        params:
+          - name: python-version
+        workspaces:
+          - name: source
+        steps:
+          - name: test
+            image: python:$(params.python-version)-slim
+            script: |
+              #!/bin/bash
+              cd $(workspaces.source.path)/app
+              echo "Testing with Python $(params.python-version)"
+              python --version
+              pip install -r requirements.txt
+              python -m pytest test_app.py -v
+      workspaces:
+        - name: source
+          workspace: shared-data
+

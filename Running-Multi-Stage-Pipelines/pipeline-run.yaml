@@ -1,0 +1,18 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: multi-stage-run-1
+spec:
+  pipelineRef:
+    name: multi-stage-pipeline
+  params:
+    - name: repo-url
+      value: "https://github.com/example/sample-app.git"
+    - name: git-revision
+      value: "main"
+    - name: target-environment
+      value: "staging"
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-pvc

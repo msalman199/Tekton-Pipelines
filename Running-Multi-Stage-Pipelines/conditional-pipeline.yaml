@@ -1,0 +1,49 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: conditional-pipeline
+spec:
+  params:
+    - name: deploy-to-prod
+      description: Whether to deploy to production
+      type: string
+      default: "false"
+  
+  workspaces:
+    - name: shared-data
+  
+  tasks:
+    - name: build-and-test
+      taskRef:
+        name: build-task
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: deploy-staging
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - build-and-test
+      params:
+        - name: environment
+          value: "staging"
+      workspaces:
+        - name: source
+          workspace: shared-data
+    
+    - name: deploy-production
+      when:
+        - input: "$(params.deploy-to-prod)"
+          operator: in
+          values: ["true", "yes"]
+      taskRef:
+        name: deploy-task
+      runAfter:
+        - deploy-staging
+      params:
+        - name: environment
+          value: "production"
+      workspaces:
+        - name: source
+          workspace: shared-data

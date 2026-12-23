@@ -1,0 +1,38 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-task
+spec:
+  description: Build the application
+  workspaces:
+    - name: source
+      description: Workspace containing source code
+  results:
+    - name: build-status
+      description: Status of the build process
+  steps:
+    - name: compile
+      image: python:3.9-slim
+      script: |
+        #!/bin/bash
+        set -e
+        cd $(workspaces.source.path)/app
+        
+        echo "Starting build process..."
+        echo "Installing dependencies..."
+        pip install -r requirements.txt
+        
+        echo "Compiling Python bytecode..."
+        python -m py_compile app.py
+        
+        echo "Build completed successfully"
+        echo -n "success" | tee $(results.build-status.path)
+        
+        # Create build artifacts
+        mkdir -p build/
+        cp *.py build/
+        cp requirements.txt build/
+        cp Dockerfile build/
+        
+        echo "Build artifacts created in build/ directory"
+        ls -la build/

@@ -1,0 +1,65 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: source-clone-task
+spec:
+  description: Clone source code from repository
+  params:
+    - name: url
+      description: Repository URL to clone
+      type: string
+    - name: revision
+      description: Git revision to checkout
+      type: string
+      default: "main"
+  workspaces:
+    - name: source
+      description: Workspace for source code
+  steps:
+    - name: clone
+      image: alpine/git:latest
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Cloning repository: $(params.url)"
+        echo "Revision: $(params.revision)"
+        
+        # Simulate cloning (since we don't have a real repo)
+        mkdir -p $(workspaces.source.path)/app
+        cd $(workspaces.source.path)/app
+        
+        # Create a sample application structure
+        cat > app.py << 'EOF'
+        #!/usr/bin/env python3
+        def hello_world():
+            return "Hello, World from Multi-Stage Pipeline!"
+        
+        if __name__ == "__main__":
+            print(hello_world())
+        EOF
+        
+        cat > requirements.txt << 'EOF'
+        flask==2.3.3
+        pytest==7.4.2
+        EOF
+        
+        cat > test_app.py << 'EOF'
+        import app
+        
+        def test_hello_world():
+            result = app.hello_world()
+            assert "Hello, World" in result
+            assert "Multi-Stage Pipeline" in result
+        EOF
+        
+        cat > Dockerfile << 'EOF'
+        FROM python:3.9-slim
+        WORKDIR /app
+        COPY requirements.txt .
+        RUN pip install -r requirements.txt
+        COPY app.py .
+        CMD ["python", "app.py"]
+        EOF
+        
+        echo "Source code prepared successfully"
+        ls -la $(workspaces.source.path)/app/
