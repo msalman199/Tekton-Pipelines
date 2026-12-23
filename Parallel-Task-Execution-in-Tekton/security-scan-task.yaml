@@ -1,0 +1,33 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: security-scan
+spec:
+  description: Performs a simulated security vulnerability scan
+  params:
+    - name: scan-type
+      description: Type of security scan
+      type: string
+      default: "comprehensive"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: vulnerabilities-found
+      description: Number of vulnerabilities found
+  steps:
+    - name: vulnerability-scan
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Starting security scan (type: $(params.scan-type))..."
+        sleep 5
+        echo "Checking dependency vulnerabilities..."
+        sleep 3
+        VULN_COUNT=3
+        echo "Security scan completed. Vulnerabilities found: $VULN_COUNT"
+        echo -n "$VULN_COUNT" | tee $(results.vulnerabilities-found.path)
+        echo "Security Report: $(date)" > security-report.txt
+        echo "Vulnerabilities: $VULN_COUNT (low severity)" >> security-report.txt

@@ -1,0 +1,22 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  generateName: parallel-ci-run-
+spec:
+  pipelineRef:
+    name: parallel-ci-pipeline
+  params:
+    - name: language
+      value: "python"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+  timeouts:
+    pipeline: "20m"
+    tasks: "15m"

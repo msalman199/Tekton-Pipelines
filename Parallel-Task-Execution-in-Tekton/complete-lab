@@ -1,0 +1,579 @@
+Lab: Parallel Task Execution in Tekton
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand the concepts of parallel task execution in Tekton pipelines
+Design and implement tasks that can run concurrently to optimize pipeline runtime
+Create pipeline configurations that leverage parallel execution patterns with multiple dependency phases
+Monitor and analyze parallel task execution using the Tekton CLI
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with YAML syntax and structure
+Basic knowledge of Kubernetes concepts (Pods, PersistentVolumeClaims)
+Previous exposure to Tekton basics (Tasks and Pipelines) is helpful but not required
+Required tools and exact install commands are provided in Task 1. This lab is performed entirely in an isolated, self-owned practice environment (a local kind cluster) so that pipeline behavior can be observed and understood safely without affecting any shared or production system.
+
+Lab Environment Setup
+This lab assumes a Linux machine (bare metal, VM, or cloud instance) with sudo access and no pre-installed tooling. All required components are installed in Task 1.
+
+Task 1: Environment Preparation
+Subtask 1.1: Install Docker, kubectl, and kind
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install base utilities
+sudo apt install -y curl wget git vim unzip jq
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+
+# Install kubectl (latest stable release, version-agnostic)
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+kubectl version --client
+
+# Install kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+kind version
+Subtask 1.2: Create the Cluster and Install Tekton
+# Create a kind cluster dedicated to this lab
+kind create cluster --name tekton-lab
+
+# Verify the cluster is running
+kubectl cluster-info --context kind-tekton-lab
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for all Tekton components to become ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify installation
+kubectl get pods -n tekton-pipelines
+Subtask 1.3: Install the Tekton CLI (tkn)
+# Download and install tkn CLI (adjust version if a newer release is required)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz tkn
+sudo install tkn /usr/local/bin/tkn
+
+# Verify installation
+tkn version
+Deliverable for Task 1: kubectl get pods -n tekton-pipelines shows all Tekton controller, webhook, and resolver pods in Running status, and tkn version prints both a Client and Pipeline version without error.
+
+Task 2: Define Tasks That Run Concurrently
+Subtask 2.1: Create the Working Directory and Task Definitions
+mkdir -p ~/tekton-parallel-lab
+cd ~/tekton-parallel-lab
+Create the Code Quality Check task:
+
+cat > code-quality-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: code-quality-check
+spec:
+  description: Performs a simulated code quality analysis
+  params:
+    - name: language
+      description: Programming language
+      type: string
+      default: "python"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: quality-score
+      description: Simulated code quality score
+  steps:
+    - name: quality-analysis
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Starting code quality analysis for $(params.language)..."
+        echo "Running lint checks..."
+        sleep 4
+        echo "Checking code complexity..."
+        sleep 3
+        echo "Quality analysis completed"
+        echo -n "8.5" | tee $(results.quality-score.path)
+        echo "Quality Report: $(date)" > quality-report.txt
+        echo "Language: $(params.language)" >> quality-report.txt
+        echo "Score: 8.5/10" >> quality-report.txt
+EOF
+Create the Security Scan task:
+
+cat > security-scan-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: security-scan
+spec:
+  description: Performs a simulated security vulnerability scan
+  params:
+    - name: scan-type
+      description: Type of security scan
+      type: string
+      default: "comprehensive"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: vulnerabilities-found
+      description: Number of vulnerabilities found
+  steps:
+    - name: vulnerability-scan
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Starting security scan (type: $(params.scan-type))..."
+        sleep 5
+        echo "Checking dependency vulnerabilities..."
+        sleep 3
+        VULN_COUNT=3
+        echo "Security scan completed. Vulnerabilities found: $VULN_COUNT"
+        echo -n "$VULN_COUNT" | tee $(results.vulnerabilities-found.path)
+        echo "Security Report: $(date)" > security-report.txt
+        echo "Vulnerabilities: $VULN_COUNT (low severity)" >> security-report.txt
+EOF
+Create the Unit Tests task:
+
+cat > unit-tests-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: unit-tests
+spec:
+  description: Runs simulated unit tests
+  params:
+    - name: test-framework
+      description: Testing framework to use
+      type: string
+      default: "pytest"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: coverage-percentage
+      description: Code coverage percentage
+  steps:
+    - name: run-tests
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Running unit tests with $(params.test-framework)..."
+        sleep 6
+        echo "Calculating code coverage..."
+        sleep 3
+        COVERAGE=87
+        echo "Unit tests completed. Coverage: ${COVERAGE}%"
+        echo -n "$COVERAGE" | tee $(results.coverage-percentage.path)
+        echo "Test Report: $(date)" > test-report.txt
+        echo "Coverage: ${COVERAGE}%" >> test-report.txt
+EOF
+Create the Documentation Build task:
+
+cat > docs-build-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: docs-build
+spec:
+  description: Builds simulated project documentation
+  params:
+    - name: docs-format
+      description: Documentation output format
+      type: string
+      default: "html"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: docs-status
+      description: Documentation build status
+  steps:
+    - name: build-docs
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Building documentation in $(params.docs-format) format..."
+        sleep 4
+        echo "Generating navigation structure..."
+        sleep 3
+        echo "Documentation build completed"
+        echo -n "SUCCESS" | tee $(results.docs-status.path)
+        mkdir -p docs-output
+        echo "Docs Report: $(date)" > docs-output/build-report.txt
+        echo "Format: $(params.docs-format)" >> docs-output/build-report.txt
+        echo "Status: SUCCESS" >> docs-output/build-report.txt
+EOF
+Subtask 2.2: Apply the Tasks to the Cluster
+kubectl apply -f code-quality-task.yaml
+kubectl apply -f security-scan-task.yaml
+kubectl apply -f unit-tests-task.yaml
+kubectl apply -f docs-build-task.yaml
+
+# Verify all four tasks are registered
+kubectl get tasks
+Deliverable for Task 2: kubectl get tasks lists exactly four tasks: code-quality-check, security-scan, unit-tests, and docs-build, each with an AGE column populated (no errors during apply).
+
+Task 3: Build and Run a Parallel Execution Pipeline
+Subtask 3.1: Create a Pipeline With a Setup Step Followed by Parallel Tasks
+This pipeline runs a setup task first, then fans out into four independent tasks that all depend only on setup, then joins them in an aggregate-results task.
+
+cat > parallel-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: parallel-ci-pipeline
+spec:
+  description: CI pipeline with a fan-out/fan-in parallel task pattern
+  params:
+    - name: language
+      description: Programming language
+      type: string
+      default: "python"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for all tasks
+  tasks:
+    - name: setup
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: initialize
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Initializing workspace..."
+              mkdir -p src tests docs
+              echo "print('hello world')" > src/main.py
+              echo "Workspace initialized"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: code-quality
+      runAfter: ["setup"]
+      taskRef:
+        name: code-quality-check
+      params:
+        - name: language
+          value: $(params.language)
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: security-analysis
+      runAfter: ["setup"]
+      taskRef:
+        name: security-scan
+      params:
+        - name: scan-type
+          value: "comprehensive"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: unit-testing
+      runAfter: ["setup"]
+      taskRef:
+        name: unit-tests
+      params:
+        - name: test-framework
+          value: "pytest"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: documentation
+      runAfter: ["setup"]
+      taskRef:
+        name: docs-build
+      params:
+        - name: docs-format
+          value: "html"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: aggregate-results
+      runAfter: ["code-quality", "security-analysis", "unit-testing", "documentation"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: collect-reports
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "=== PIPELINE EXECUTION SUMMARY ===" > final-report.txt
+              echo "Execution Date: $(date)" >> final-report.txt
+              for f in quality-report.txt security-report.txt test-report.txt docs-output/build-report.txt; do
+                if [ -f "$f" ]; then
+                  echo "--- $f ---" >> final-report.txt
+                  cat "$f" >> final-report.txt
+                fi
+              done
+              echo "=== STATUS: SUCCESS ===" >> final-report.txt
+              cat final-report.txt
+      workspaces:
+        - name: source
+          workspace: shared-data
+EOF
+Subtask 3.2: Create the PipelineRun
+cat > parallel-pipelinerun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  generateName: parallel-ci-run-
+spec:
+  pipelineRef:
+    name: parallel-ci-pipeline
+  params:
+    - name: language
+      value: "python"
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+  timeouts:
+    pipeline: "20m"
+    tasks: "15m"
+EOF
+Subtask 3.3: Apply and Execute
+kubectl apply -f parallel-pipeline.yaml
+kubectl get pipeline parallel-ci-pipeline
+
+kubectl create -f parallel-pipelinerun.yaml
+
+# Capture the generated PipelineRun name
+PIPELINERUN_NAME=$(kubectl get pipelinerun -o jsonpath='{.items[-1:].metadata.name}')
+echo "Created PipelineRun: $PIPELINERUN_NAME"
+
+# Follow logs until completion
+tkn pipelinerun logs "$PIPELINERUN_NAME" -f
+Deliverable for Task 3: The log stream shows setup completing first, then code-quality, security-analysis, unit-testing, and documentation executing with overlapping timestamps (interleaved log output from different task pods), followed by aggregate-results printing the combined final-report.txt. Confirm with:
+
+tkn pipelinerun describe "$PIPELINERUN_NAME" --last
+Expected output includes a Status: Succeeded line and a task list where the four middle tasks show start times within a few seconds of each other, distinct from setup and aggregate-results.
+
+Task 4: Advanced Parallel Patterns With Multiple Dependency Phases
+Subtask 4.1: Design a Multi-Phase Pipeline
+Real pipelines often need more than one fan-out stage: for example, a checkout phase, followed by two independent analysis groups that each depend on checkout but not on each other, followed by a build phase that depends on the first analysis group only, and a final report phase that waits for everything. This task builds that structure.
+
+cat > advanced-parallel-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: advanced-parallel-pipeline
+spec:
+  description: Multi-phase pipeline with two parallel groups and a final join
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for all tasks
+  tasks:
+    # Phase 1: sequential checkout
+    - name: checkout
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: git-clone
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Phase 1: checking out source code..."
+              sleep 3
+              mkdir -p src
+              echo "print('app')" > src/main.py
+              echo "Checkout completed"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 2: first parallel group - static analysis tasks
+    - name: code-quality
+      runAfter: ["checkout"]
+      taskRef:
+        name: code-quality-check
+      params:
+        - name: language
+          value: "python"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: security-analysis
+      runAfter: ["checkout"]
+      taskRef:
+        name: security-scan
+      params:
+        - name: scan-type
+          value: "comprehensive"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 2: second parallel group - independent of analysis, also after checkout
+    - name: unit-testing
+      runAfter: ["checkout"]
+      taskRef:
+        name: unit-tests
+      params:
+        - name: test-framework
+          value: "pytest"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: documentation
+      runAfter: ["checkout"]
+      taskRef:
+        name: docs-build
+      params:
+        - name: docs-format
+          value: "html"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 3: build task depends only on the static analysis group,
+    # so it can start as soon as code-quality and security-analysis finish,
+    # even if unit-testing or documentation are still running
+    - name: build-artifact
+      runAfter: ["code-quality", "security-analysis"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: build
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Phase 3: building artifact after analysis gate passed..."
+              sleep 4
+              echo "build-output" > artifact.txt
+              echo "Build completed"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 4: final join - waits for the build and for the second parallel group
+    - name: final-report
+      runAfter: ["build-artifact", "unit-testing", "documentation"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: collect
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "=== ADVANCED PIPELINE FINAL REPORT ===" > advanced-final-report.txt
+              echo "Generated: $(date)" >> advanced-final-report.txt
+              for f in quality-report.txt security-report.txt test-report.txt docs-output/build-report.txt artifact.txt; do
+                if [ -f "$f" ]; then
+                  echo "--- $f ---" >> advanced-final-report.txt
+                  cat "$f" >> advanced-final-report.txt
+                fi
+              done
+              echo "=== STATUS: SUCCESS ===" >> advanced-final-report.txt
+              cat advanced-final-report.txt
+      workspaces:
+        - name: source
+          workspace: shared-data
+EOF
+Subtask 4.2: Apply and Run the Advanced Pipeline
+kubectl apply -f advanced-parallel-pipeline.yaml
+kubectl get pipeline advanced-parallel-pipeline
+
+cat > advanced-pipelinerun.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  generateName: advanced-parallel-run-
+spec:
+  pipelineRef:
+    name: advanced-parallel-pipeline
+  workspaces:
+    - name: shared-data
+      volumeClaimTemplate:
+        spec:
+          accessModes:
+            - ReadWriteOnce
+          resources:
+            requests:
+              storage: 1Gi
+  timeouts:
+    pipeline: "20m"
+    tasks: "15m"
+EOF
+
+kubectl create -f advanced-pipelinerun.yaml
+
+ADV_RUN_NAME=$(kubectl get pipelinerun -l tekton.dev/pipeline=advanced-parallel-pipeline -o jsonpath='{.items[-1:].metadata.name}')
+echo "Created advanced PipelineRun: $ADV_RUN_NAME"
+
+tkn pipelinerun logs "$ADV_RUN_NAME" -f
+Subtask 4.3: Inspect Task Timing to Confirm Parallelism
+tkn pipelinerun describe "$ADV_RUN_NAME" --last
+
+# Inspect start and completion timestamps of each TaskRun to confirm overlap
+kubectl get taskrun -l tekton.dev/pipelineRun="$ADV_RUN_NAME" \
+  -o custom-columns="NAME:.metadata.name,STATUS:.status.conditions[0].reason,START:.status.startTime,COMPLETION:.status.completionTime"
+Deliverable for Task 4: The tkn pipelinerun describe output shows the pipeline as Succeeded with six task runs. The custom-columns output shows code-quality and security-analysis with overlapping START timestamps, unit-testing and documentation also overlapping with each other, and build-artifact starting only after both code-quality and security-analysis show a COMPLETION timestamp, while final-report starts only after build-artifact, unit-testing, and documentation all show completion timestamps. This confirms that runAfter correctly gated each phase while independent tasks within a phase ran concurrently.
+
+Subtask 4.4: Quick Performance Check
+# Compute total wall-clock duration of the advanced pipeline run
+START=$(kubectl get pipelinerun "$ADV_RUN_NAME" -o jsonpath='{.status.startTime}')
+END=$(kubectl get pipelinerun "$ADV_RUN_NAME" -o jsonpath='{.status.completionTime}')
+START_EPOCH=$(date -d "$START" +%s)
+END_EPOCH=$(date -d "$END" +%s)
+echo "Total pipeline duration: $((END_EPOCH - START_EPOCH)) seconds"
+Compare this duration mentally against the sum of each task's individual sleep durations run sequentially (checkout 3s, quality 7s, security 8s, tests 9s, docs 7s, build 4s, report near-instant, roughly 38s if fully sequential). Because of parallel execution within each phase, the observed total should be noticeably lower than that sequential sum.
+
+Deliverable for Task 4 (final check): The printed duration is less than the sequential-sum estimate, demonstrating a measurable time savings from parallel execution.
+
+Expected Outcomes
+A working kind cluster running Tekton Pipelines, with four reusable Tasks registered
+Two functioning Pipelines demonstrating fan-out/fan-in parallelism: a simple one-phase pattern and a multi-phase pattern with a partial join gate
+Verified evidence, via tkn pipelinerun describe and kubectl get taskrun timestamps, that independent tasks executed concurrently rather than sequentially
+Troubleshooting
+PipelineRun stays Pending with TaskRuns not starting: Check kubectl get pvc for the workspace claim; if it is stuck in Pending, the default StorageClass in the kind cluster may not support dynamic provisioning as expected. Run kubectl get storageclass to confirm a default class exists.
+A parallel task fails with an image pull error: Run kubectl describe taskrun <name> and check the Events section for ImagePullBackOff; this usually indicates a networking issue reaching the container registry from inside the kind node, or a typo in the image: field.
+Conclusion
+In this lab you installed a local Tekton environment on a kind cluster, authored four independent, reusable Tasks, and composed them into two Pipelines that demonstrate fan-out/fan-in parallel execution. You built a simple pipeline where four tasks ran concurrently after a single setup step, then extended the pattern into a multi-phase pipeline where a build phase was gated on only part of the preceding parallel group while another group continued running independently. By inspecting TaskRun start and completion timestamps you confirmed, with concrete evidence rather than assumption, that Tekton executed the independent tasks concurrently and that the runAfter dependency graph correctly controlled when each phase began. From here, natural next steps include exploring Tekton's Matrix feature for fanning out a single Task across a set of parameter combinations, adding finally tasks for cleanup that runs regardless of pipeline success or failure, and integrating resource limits per Task to study how concurrent execution behaves under constrained CPU and memory.

@@ -1,0 +1,34 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: docs-build
+spec:
+  description: Builds simulated project documentation
+  params:
+    - name: docs-format
+      description: Documentation output format
+      type: string
+      default: "html"
+  workspaces:
+    - name: source
+      description: The workspace containing source code
+  results:
+    - name: docs-status
+      description: Documentation build status
+  steps:
+    - name: build-docs
+      image: alpine:3.19
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Building documentation in $(params.docs-format) format..."
+        sleep 4
+        echo "Generating navigation structure..."
+        sleep 3
+        echo "Documentation build completed"
+        echo -n "SUCCESS" | tee $(results.docs-status.path)
+        mkdir -p docs-output
+        echo "Docs Report: $(date)" > docs-output/build-report.txt
+        echo "Format: $(params.docs-format)" >> docs-output/build-report.txt
+        echo "Status: SUCCESS" >> docs-output/build-report.txt

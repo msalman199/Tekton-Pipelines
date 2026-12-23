@@ -1,0 +1,103 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: parallel-ci-pipeline
+spec:
+  description: CI pipeline with a fan-out/fan-in parallel task pattern
+  params:
+    - name: language
+      description: Programming language
+      type: string
+      default: "python"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for all tasks
+  tasks:
+    - name: setup
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: initialize
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Initializing workspace..."
+              mkdir -p src tests docs
+              echo "print('hello world')" > src/main.py
+              echo "Workspace initialized"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: code-quality
+      runAfter: ["setup"]
+      taskRef:
+        name: code-quality-check
+      params:
+        - name: language
+          value: $(params.language)
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: security-analysis
+      runAfter: ["setup"]
+      taskRef:
+        name: security-scan
+      params:
+        - name: scan-type
+          value: "comprehensive"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: unit-testing
+      runAfter: ["setup"]
+      taskRef:
+        name: unit-tests
+      params:
+        - name: test-framework
+          value: "pytest"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: documentation
+      runAfter: ["setup"]
+      taskRef:
+        name: docs-build
+      params:
+        - name: docs-format
+          value: "html"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: aggregate-results
+      runAfter: ["code-quality", "security-analysis", "unit-testing", "documentation"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: collect-reports
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "=== PIPELINE EXECUTION SUMMARY ===" > final-report.txt
+              echo "Execution Date: $(date)" >> final-report.txt
+              for f in quality-report.txt security-report.txt test-report.txt docs-output/build-report.txt; do
+                if [ -f "$f" ]; then
+                  echo "--- $f ---" >> final-report.txt
+                  cat "$f" >> final-report.txt
+                fi
+              done
+              echo "=== STATUS: SUCCESS ===" >> final-report.txt
+              cat final-report.txt
+      workspaces:
+        - name: source
+          workspace: shared-data

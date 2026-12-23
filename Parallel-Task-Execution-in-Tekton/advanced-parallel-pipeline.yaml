@@ -1,0 +1,126 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: advanced-parallel-pipeline
+spec:
+  description: Multi-phase pipeline with two parallel groups and a final join
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for all tasks
+  tasks:
+    # Phase 1: sequential checkout
+    - name: checkout
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: git-clone
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Phase 1: checking out source code..."
+              sleep 3
+              mkdir -p src
+              echo "print('app')" > src/main.py
+              echo "Checkout completed"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 2: first parallel group - static analysis tasks
+    - name: code-quality
+      runAfter: ["checkout"]
+      taskRef:
+        name: code-quality-check
+      params:
+        - name: language
+          value: "python"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: security-analysis
+      runAfter: ["checkout"]
+      taskRef:
+        name: security-scan
+      params:
+        - name: scan-type
+          value: "comprehensive"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 2: second parallel group - independent of analysis, also after checkout
+    - name: unit-testing
+      runAfter: ["checkout"]
+      taskRef:
+        name: unit-tests
+      params:
+        - name: test-framework
+          value: "pytest"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    - name: documentation
+      runAfter: ["checkout"]
+      taskRef:
+        name: docs-build
+      params:
+        - name: docs-format
+          value: "html"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 3: build task depends only on the static analysis group,
+    # so it can start as soon as code-quality and security-analysis finish,
+    # even if unit-testing or documentation are still running
+    - name: build-artifact
+      runAfter: ["code-quality", "security-analysis"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: build
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "Phase 3: building artifact after analysis gate passed..."
+              sleep 4
+              echo "build-output" > artifact.txt
+              echo "Build completed"
+      workspaces:
+        - name: source
+          workspace: shared-data
+
+    # Phase 4: final join - waits for the build and for the second parallel group
+    - name: final-report
+      runAfter: ["build-artifact", "unit-testing", "documentation"]
+      taskSpec:
+        workspaces:
+          - name: source
+        steps:
+          - name: collect
+            image: alpine:3.19
+            workingDir: $(workspaces.source.path)
+            script: |
+              #!/bin/sh
+              set -e
+              echo "=== ADVANCED PIPELINE FINAL REPORT ===" > advanced-final-report.txt
+              echo "Generated: $(date)" >> advanced-final-report.txt
+              for f in quality-report.txt security-report.txt test-report.txt docs-output/build-report.txt artifact.txt; do
+                if [ -f "$f" ]; then
+                  echo "--- $f ---" >> advanced-final-report.txt
+                  cat "$f" >> advanced-final-report.txt
+                fi
+              done
+              echo "=== STATUS: SUCCESS ===" >> advanced-final-report.txt
+              cat advanced-final-report.txt
+      workspaces:
+        - name: source
+          workspace: shared-data
