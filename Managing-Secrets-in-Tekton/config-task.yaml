@@ -1,0 +1,37 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: app-config-task
+spec:
+  volumes:
+    - name: app-config-volume
+      secret:
+        secretName: app-config
+    - name: tls-volume
+      secret:
+        secretName: tls-secret
+  steps:
+    - name: read-config
+      image: alpine:latest
+      volumeMounts:
+        - name: app-config-volume
+          mountPath: /etc/config
+          readOnly: true
+        - name: tls-volume
+          mountPath: /etc/tls
+          readOnly: true
+      script: |
+        #!/bin/sh
+        apk add --no-cache openssl >/dev/null 2>&1
+        echo "Reading application configuration..."
+        echo "=== Configuration Files ==="
+        ls -la /etc/config/
+        echo "=== config.json content ==="
+        cat /etc/config/config.json
+        echo "=== app.properties content ==="
+        cat /etc/config/app.properties
+        echo "=== TLS Files ==="
+        ls -la /etc/tls/
+        echo "=== Certificate Subject ==="
+        openssl x509 -in /etc/tls/tls.crt -noout -subject
+        echo "Configuration loaded successfully!"

@@ -1,0 +1,537 @@
+Lab 10: Managing Secrets in Tekton
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Create and manage Kubernetes Secrets for use in Tekton pipelines
+Integrate secrets into Tekton pipeline tasks securely using environment variables and volume mounts
+Implement best practices for handling sensitive information like passwords, API keys, and tokens
+Test pipeline execution while verifying that sensitive data is never exposed in logs or outputs
+Implement secret scanning, rotation, and auditing patterns suitable for production CI/CD pipelines
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, secrets, service accounts)
+Familiarity with YAML file structure and syntax
+Basic knowledge of Linux command line operations
+Understanding of CI/CD pipeline concepts
+Completion of previous Tekton labs or equivalent knowledge of Tekton basics (Tasks, Pipelines, PipelineRuns)
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Environment Setup (run this before Task 1)
+# Update package manager
+sudo apt update && sudo apt upgrade -y
+
+# Install curl, wget, and other utilities
+sudo apt install -y curl wget git vim nano openssl
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+chmod +x kubectl
+sudo mv kubectl /usr/local/bin/
+kubectl version --client
+
+# Install Minikube
+curl -Lo minikube https://storage.googleapis.com/minikube/releases/latest/minikube-linux-amd64
+chmod +x minikube
+sudo mv minikube /usr/local/bin/
+minikube start --driver=docker
+kubectl cluster-info
+kubectl get nodes
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+kubectl wait --for=condition=Ready pod --all -n tekton-pipelines --timeout=300s
+kubectl get pods -n tekton-pipelines
+
+# Install Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo mv tkn /usr/local/bin/
+tkn version
+
+# Create working directory
+mkdir -p ~/tekton-secrets-lab
+cd ~/tekton-secrets-lab
+Expected result: kubectl get nodes shows one Ready node, kubectl get pods -n tekton-pipelines shows all pods in Running status, and tkn version prints both client and (once Tekton is fully up) pipeline version information.
+
+Task 1: Create and Integrate Kubernetes Secrets
+Subtask 1.1: Create Secrets of Multiple Types
+You will create three kinds of secrets that mirror real-world CI/CD needs: generic credentials, file-based configuration, and TLS certificates.
+
+cd ~/tekton-secrets-lab
+
+# Generic secret with database credentials
+kubectl create secret generic db-credentials \
+  --from-literal=username=admin \
+  --from-literal=password=supersecret123 \
+  --from-literal=host=database.example.com
+
+# Generic secret with API keys
+kubectl create secret generic api-keys \
+  --from-literal=github-token=ghp_1234567890abcdef \
+  --from-literal=docker-registry-key=dckr_pat_abcdef123456
+
+# File-based configuration
+cat > config.json << 'EOF'
+{
+  "api_endpoint": "https://api.example.com",
+  "timeout": 30,
+  "retry_count": 3
+}
+EOF
+
+cat > app.properties << 'EOF'
+database.url=jdbc:postgresql://localhost:5432/myapp
+database.driver=org.postgresql.Driver
+cache.enabled=true
+EOF
+
+kubectl create secret generic app-config \
+  --from-file=config.json \
+  --from-file=app.properties
+
+# TLS secret (self-signed certificate for demo purposes)
+openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+  -keyout tls.key -out tls.crt \
+  -subj "/CN=example.com/O=example.com"
+
+kubectl create secret tls tls-secret \
+  --cert=tls.crt \
+  --key=tls.key
+
+# Verify all secrets
+kubectl get secrets
+Deliverable: Output of kubectl get secrets showing four secrets: db-credentials (Opaque), api-keys (Opaque), app-config (Opaque), and tls-secret (kubernetes.io/tls). Confirm with kubectl describe secret db-credentials that the Data section lists username, password, and host keys with byte counts, but never prints the actual values.
+
+Subtask 1.2: Create Tekton Tasks That Consume Secrets Securely
+Create three Tasks that demonstrate the two main secret-injection patterns: environment variables and mounted volumes.
+
+# Task 1: database credentials injected as environment variables
+cat > database-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: database-backup-task
+spec:
+  params:
+    - name: backup-name
+      type: string
+      description: Name of the backup file
+  steps:
+    - name: backup-database
+      image: postgres:13
+      env:
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: username
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: password
+        - name: DB_HOST
+          valueFrom:
+            secretKeyRef:
+              name: db-credentials
+              key: host
+      script: |
+        #!/bin/bash
+        echo "Starting database backup process..."
+        echo "Connecting to database at: $DB_HOST"
+        echo "Using username: $DB_USERNAME"
+        echo "Password length: ${#DB_PASSWORD} characters"
+        echo "Creating backup: $(params.backup-name)"
+        echo "Database credentials loaded securely"
+        echo "Backup completed successfully!"
+EOF
+
+kubectl apply -f database-task.yaml
+
+# Task 2: configuration and TLS files mounted as volumes
+cat > config-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: app-config-task
+spec:
+  volumes:
+    - name: app-config-volume
+      secret:
+        secretName: app-config
+    - name: tls-volume
+      secret:
+        secretName: tls-secret
+  steps:
+    - name: read-config
+      image: alpine:latest
+      volumeMounts:
+        - name: app-config-volume
+          mountPath: /etc/config
+          readOnly: true
+        - name: tls-volume
+          mountPath: /etc/tls
+          readOnly: true
+      script: |
+        #!/bin/sh
+        apk add --no-cache openssl >/dev/null 2>&1
+        echo "Reading application configuration..."
+        echo "=== Configuration Files ==="
+        ls -la /etc/config/
+        echo "=== config.json content ==="
+        cat /etc/config/config.json
+        echo "=== app.properties content ==="
+        cat /etc/config/app.properties
+        echo "=== TLS Files ==="
+        ls -la /etc/tls/
+        echo "=== Certificate Subject ==="
+        openssl x509 -in /etc/tls/tls.crt -noout -subject
+        echo "Configuration loaded successfully!"
+EOF
+
+kubectl apply -f config-task.yaml
+
+# Task 3: API keys used for external service integration, values never printed in full
+cat > api-integration-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: api-integration-task
+spec:
+  params:
+    - name: repository-name
+      type: string
+      description: Name of the repository to process
+  steps:
+    - name: github-api-call
+      image: alpine:latest
+      env:
+        - name: GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: github-token
+        - name: DOCKER_REGISTRY_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: docker-registry-key
+      script: |
+        #!/bin/sh
+        echo "Starting API integration process..."
+        echo "Repository: $(params.repository-name)"
+        echo "GitHub token length: ${#GITHUB_TOKEN} characters"
+        echo "Docker registry key length: ${#DOCKER_REGISTRY_KEY} characters"
+        echo "Simulating GitHub API call..."
+        echo "curl -H 'Authorization: Bearer [HIDDEN]' https://api.github.com/repos/user/$(params.repository-name)"
+        echo "Using registry key prefix: ${DOCKER_REGISTRY_KEY:0:4}..."
+        echo "API integration completed successfully!"
+EOF
+
+kubectl apply -f api-integration-task.yaml
+
+# Confirm all three tasks are registered
+tkn task list
+Deliverable: tkn task list shows database-backup-task, app-config-task, and api-integration-task. Running each with tkn task start <name> --showlog (supplying required params when prompted) produces logs that show secret lengths or prefixes only, never full secret values.
+
+Task 2: Build and Run a Secure Pipeline with a Service Account
+Subtask 2.1: Create a Service Account, RBAC, and Pipeline
+Combine the three Tasks into a single Pipeline, and grant it least-privilege access to secrets via a dedicated ServiceAccount.
+
+# Service account plus RBAC scoped to secret reading only
+cat > pipeline-service-account.yaml << 'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: secure-pipeline-sa
+secrets:
+  - name: db-credentials
+  - name: api-keys
+  - name: app-config
+  - name: tls-secret
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: secret-reader
+rules:
+  - apiGroups: [""]
+    resources: ["secrets"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: secret-reader-binding
+subjects:
+  - kind: ServiceAccount
+    name: secure-pipeline-sa
+roleRef:
+  kind: Role
+  name: secret-reader
+  apiGroup: rbac.authorization.k8s.io
+EOF
+
+kubectl apply -f pipeline-service-account.yaml
+
+# Pipeline that chains the three tasks
+cat > secure-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: secure-deployment-pipeline
+spec:
+  params:
+    - name: app-name
+      type: string
+      description: Name of the application
+    - name: backup-name
+      type: string
+      description: Name of the backup file
+    - name: repository-name
+      type: string
+      description: Repository name for API calls
+  tasks:
+    - name: backup-database
+      taskRef:
+        name: database-backup-task
+      params:
+        - name: backup-name
+          value: $(params.backup-name)
+
+    - name: load-configuration
+      taskRef:
+        name: app-config-task
+      runAfter:
+        - backup-database
+
+    - name: api-integration
+      taskRef:
+        name: api-integration-task
+      params:
+        - name: repository-name
+          value: $(params.repository-name)
+      runAfter:
+        - load-configuration
+
+    - name: deployment-summary
+      runAfter:
+        - api-integration
+      taskSpec:
+        steps:
+          - name: summary
+            image: alpine:latest
+            script: |
+              #!/bin/sh
+              echo "=== Secure Deployment Pipeline Summary ==="
+              echo "Application: $(params.app-name)"
+              echo "Backup: $(params.backup-name)"
+              echo "Repository: $(params.repository-name)"
+              echo "All tasks completed with secure secret handling!"
+              echo "No sensitive data was exposed in logs."
+EOF
+
+kubectl apply -f secure-pipeline.yaml
+
+tkn pipeline list
+Deliverable: kubectl get sa secure-pipeline-sa exists, kubectl get role secret-reader and kubectl get rolebinding secret-reader-binding are present, and tkn pipeline list shows secure-deployment-pipeline.
+
+Subtask 2.2: Run the Pipeline and Verify No Secret Leakage
+Execute the pipeline, then actively grep the logs to prove secrets are never exposed in plaintext.
+
+# Run the pipeline
+tkn pipeline start secure-deployment-pipeline \
+  --param app-name=myapp \
+  --param backup-name=backup-$(date +%Y%m%d) \
+  --param repository-name=myrepo \
+  --serviceaccount=secure-pipeline-sa \
+  --showlog
+While the run streams, you will see step-by-step output ending in All tasks completed with secure secret handling!. When it finishes, verify no plaintext secrets were leaked:
+
+# List pipeline runs (if this is your first run in the lab, exactly one entry should appear)
+tkn pipelinerun list
+
+# Get the most recent pipeline run name
+LATEST_RUN=$(tkn pipelinerun list -o name | head -1 | cut -d'/' -f2)
+echo "Latest run: $LATEST_RUN"
+
+# Search the full logs for the actual literal secret values.
+# Expected result: NO matches, so grep prints nothing and the || branch runs.
+tkn pipelinerun logs $LATEST_RUN | grep -iE "supersecret123|ghp_1234567890abcdef|dckr_pat_abcdef123456" \
+  && echo "WARNING: secret value leaked in logs!" \
+  || echo "PASS: no raw secret values found in logs"
+
+# Confirm the secrets themselves are still intact and correctly typed
+kubectl get secrets
+kubectl describe secret db-credentials | grep -A 5 "Data"
+Deliverable: The grep command prints PASS: no raw secret values found in logs. If it instead prints WARNING: secret value leaked in logs!, inspect database-task.yaml, config-task.yaml, and api-integration-task.yaml for any echo $DB_PASSWORD-style statement and correct it to only print length or a masked prefix, then re-run this subtask. If tkn pipelinerun list is empty at any point, it means no run has completed yet; re-run the tkn pipeline start command above before proceeding.
+
+Task 3: Secret Rotation, Scanning, and Auditing
+Subtask 3.1: Rotate a Secret and Re-Verify the Pipeline
+Simulate a production secret rotation: back up the old secret, replace it with a new value, and confirm the pipeline still runs correctly using the rotated credential.
+
+# Back up the current secret definition (for rollback purposes)
+kubectl get secret db-credentials -o yaml > db-credentials-backup.yaml
+
+# Replace db-credentials with a rotated password
+kubectl delete secret db-credentials
+kubectl create secret generic db-credentials \
+  --from-literal=username=admin \
+  --from-literal=password=newsecretpassword456 \
+  --from-literal=host=database.example.com
+
+echo "Secret rotated successfully!"
+kubectl describe secret db-credentials | grep -A 5 "Data"
+
+# Re-run the pipeline to confirm it picks up the rotated secret transparently
+tkn pipeline start secure-deployment-pipeline \
+  --param app-name=rotated-test \
+  --param backup-name=backup-rotated-$(date +%Y%m%d) \
+  --param repository-name=test-repo \
+  --serviceaccount=secure-pipeline-sa \
+  --showlog
+Deliverable: The second pipeline run completes successfully (final log line All tasks completed with secure secret handling!) without any pipeline or task YAML being edited, proving that Tekton tasks always read the current value of a secretKeyRef at run time. db-credentials-backup.yaml exists in your working directory as evidence a rollback path was preserved.
+
+Subtask 3.2: Scan for Hardcoded Secrets and Produce an Audit Report
+Create a scanning Task that checks source files for hardcoded secrets, and an audit Task that reports on the overall secret posture of the cluster.
+
+# Secret-scanning task: looks for hardcoded credentials in sample source files
+cat > secret-scanner-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: secret-scanner-task
+spec:
+  steps:
+    - name: scan-for-secrets
+      image: alpine:latest
+      script: |
+        #!/bin/sh
+        echo "=== Secret Scanning ==="
+        mkdir -p /tmp/src
+
+        cat > /tmp/src/config.py << 'PYEOF'
+# Good - using environment variables
+import os
+database_password = os.getenv('DB_PASSWORD')
+api_key = os.getenv('API_KEY')
+
+# Bad - hardcoded secret left in for the scanner to detect
+password = "hardcoded_secret_123"
+PYEOF
+
+        cat > /tmp/src/app.js << 'JSEOF'
+// Good - using process.env
+const dbPassword = process.env.DB_PASSWORD;
+const apiKey = process.env.API_KEY;
+
+// Bad - hardcoded token left in for the scanner to detect
+const token = "sk-1234567890abcdef";
+JSEOF
+
+        echo "Checking for hardcoded passwords..."
+        grep -rn "password[[:space:]]*=" /tmp/src/ || echo "No hardcoded passwords found"
+
+        echo "Checking for hardcoded tokens..."
+        grep -rn "token[[:space:]]*=" /tmp/src/ || echo "No hardcoded tokens found"
+
+        echo "Secret scan completed!"
+        echo "Recommendation: replace any hardcoded value above with a Kubernetes secret reference."
+EOF
+
+kubectl apply -f secret-scanner-task.yaml
+
+# Run the scanner directly and confirm it finds the two intentional hardcoded values
+tkn task start secret-scanner-task --showlog
+
+# Audit task: reports on secrets currently present in the cluster
+cat > secret-audit-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: secret-audit-task
+spec:
+  steps:
+    - name: audit-secrets
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        echo "=== Secret Audit Report ==="
+        echo "Audit Date: $(date)"
+        echo ""
+        echo "=== Available Secrets ==="
+        kubectl get secrets --no-headers
+        echo ""
+        echo "=== Recommendations ==="
+        echo "1. Rotate secrets on a regular schedule (see Subtask 3.1 for the procedure)"
+        echo "2. Grant service accounts least-privilege access via Roles/RoleBindings"
+        echo "3. Run secret-scanner-task as a pipeline gate before every build"
+        echo "4. Never echo full secret values in task logs, only lengths or masked prefixes"
+        echo "5. For production, back real secrets with an external manager (Vault, Sealed Secrets, etc.)"
+        echo "Audit completed!"
+EOF
+
+kubectl apply -f secret-audit-task.yaml
+tkn task start secret-audit-task --showlog
+Deliverable: The secret-scanner-task log shows two matches, one for password = "hardcoded_secret_123" and one for token = "sk-1234567890abcdef", followed by the scan-completed and recommendation lines. The secret-audit-task log lists all four secrets (db-credentials, api-keys, app-config, tls-secret) under Available Secrets and ends with the five numbered recommendations plus Audit completed!.
+
+Subtask 3.3: Final Verification and Cleanup
+Confirm every resource created during the lab is present and functioning, then tear the lab environment down cleanly.
+
+echo "=== Tekton Tasks ==="
+tkn task list
+# Expected: database-backup-task, app-config-task, api-integration-task,
+# secret-scanner-task, secret-audit-task
+
+echo "=== Tekton Pipelines ==="
+tkn pipeline list
+# Expected: secure-deployment-pipeline
+
+echo "=== Pipeline Runs ==="
+tkn pipelinerun list
+# Expected: at least two runs from Task 2 and Task 3 (Succeeded status)
+
+echo "=== Secrets ==="
+kubectl get secrets
+# Expected: db-credentials, api-keys, app-config, tls-secret
+
+echo "=== Service Accounts ==="
+kubectl get serviceaccounts
+# Expected: secure-pipeline-sa (plus the default service account)
+
+# Inspect the most recent run's final log lines as a last sanity check
+LATEST_RUN=$(tkn pipelinerun list -o name | head -1 | cut -d'/' -f2)
+echo "=== Latest Pipeline Run Logs (tail) ==="
+tkn pipelinerun logs $LATEST_RUN | tail -20
+
+# Clean up all lab resources
+kubectl delete pipeline secure-deployment-pipeline
+kubectl delete task database-backup-task app-config-task api-integration-task secret-scanner-task secret-audit-task
+kubectl delete pipelinerun --all
+kubectl delete rolebinding secret-reader-binding
+kubectl delete role secret-reader
+kubectl delete serviceaccount secure-pipeline-sa
+kubectl delete secret db-credentials api-keys app-config tls-secret
+rm -f config.json app.properties tls.key tls.crt db-credentials-backup.yaml
+
+# Confirm cleanup
+kubectl get pipelines,tasks,secrets,serviceaccounts
+Deliverable: After cleanup, the final kubectl get pipelines,tasks,secrets,serviceaccounts command shows no lab-created resources remaining (only cluster defaults, if any). This confirms the full lifecycle: creation, secure use, rotation, scanning, auditing, and teardown.
+
+Expected Outcomes
+A working Tekton Pipeline that consumes four distinct types of Kubernetes Secrets (generic literals, file-based config, TLS certs) through both environment variables and volume mounts, run under a least-privilege ServiceAccount
+Verified proof, via log grepping, that raw secret values are never printed in pipeline logs, plus a demonstrated secret rotation that required no pipeline or task code changes
+A functioning secret-scanning task that detects hardcoded credentials in source code, and an audit task that reports on cluster-wide secret posture with concrete hardening recommendations
+Conclusion
+In this lab you built a complete secret-management workflow for Tekton, starting from raw Kubernetes Secrets and ending with a production-style pattern of rotation, scanning, and auditing. You learned the two core injection mechanisms, secretKeyRef environment variables for discrete values and volume-mounted secrets for configuration files and certificates, and confirmed through direct log inspection that neither pattern leaks sensitive data. By scoping a ServiceAccount with a minimal Role and RoleBinding, rotating a live secret without touching any pipeline definition, and running dedicated scanning and audit tasks, you practiced the same controls that production CI/CD platforms rely on to keep credentials safe. The key takeaway is that secrets should always be referenced indirectly, never echoed in full, rotated regularly without code changes, and continuously scanned and audited as part of the pipeline itself rather than as an afterthought.

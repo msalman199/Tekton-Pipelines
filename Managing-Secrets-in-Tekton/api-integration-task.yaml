@@ -1,0 +1,33 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: api-integration-task
+spec:
+  params:
+    - name: repository-name
+      type: string
+      description: Name of the repository to process
+  steps:
+    - name: github-api-call
+      image: alpine:latest
+      env:
+        - name: GITHUB_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: github-token
+        - name: DOCKER_REGISTRY_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys
+              key: docker-registry-key
+      script: |
+        #!/bin/sh
+        echo "Starting API integration process..."
+        echo "Repository: $(params.repository-name)"
+        echo "GitHub token length: ${#GITHUB_TOKEN} characters"
+        echo "Docker registry key length: ${#DOCKER_REGISTRY_KEY} characters"
+        echo "Simulating GitHub API call..."
+        echo "curl -H 'Authorization: Bearer [HIDDEN]' https://api.github.com/repos/user/$(params.repository-name)"
+        echo "Using registry key prefix: ${DOCKER_REGISTRY_KEY:0:4}..."
+        echo "API integration completed successfully!"

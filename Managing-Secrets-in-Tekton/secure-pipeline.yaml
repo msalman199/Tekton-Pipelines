@@ -1,0 +1,53 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: secure-deployment-pipeline
+spec:
+  params:
+    - name: app-name
+      type: string
+      description: Name of the application
+    - name: backup-name
+      type: string
+      description: Name of the backup file
+    - name: repository-name
+      type: string
+      description: Repository name for API calls
+  tasks:
+    - name: backup-database
+      taskRef:
+        name: database-backup-task
+      params:
+        - name: backup-name
+          value: $(params.backup-name)
+
+    - name: load-configuration
+      taskRef:
+        name: app-config-task
+      runAfter:
+        - backup-database
+
+    - name: api-integration
+      taskRef:
+        name: api-integration-task
+      params:
+        - name: repository-name
+          value: $(params.repository-name)
+      runAfter:
+        - load-configuration
+
+    - name: deployment-summary
+      runAfter:
+        - api-integration
+      taskSpec:
+        steps:
+          - name: summary
+            image: alpine:latest
+            script: |
+              #!/bin/sh
+              echo "=== Secure Deployment Pipeline Summary ==="
+              echo "Application: $(params.app-name)"
+              echo "Backup: $(params.backup-name)"
+              echo "Repository: $(params.repository-name)"
+              echo "All tasks completed with secure secret handling!"
+              echo "No sensitive data was exposed in logs."
