@@ -1,0 +1,67 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: cicd-pipeline
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+      default: "tekton-demo-app"
+    - name: image-name
+      description: Name of the container image
+      type: string
+      default: "tekton-demo-app"
+    - name: image-tag
+      description: Tag for the container image
+      type: string
+      default: "latest"
+    - name: initial-replicas
+      description: Initial number of replicas
+      type: string
+      default: "2"
+    - name: scaled-replicas
+      description: Number of replicas after scaling
+      type: string
+      default: "5"
+  workspaces:
+    - name: source-code
+      description: Workspace for source code
+  tasks:
+    - name: build-image
+      taskRef:
+        name: build-image
+      params:
+        - name: image-name
+          value: $(params.image-name)
+        - name: image-tag
+          value: $(params.image-tag)
+      workspaces:
+        - name: source
+          workspace: source-code
+    
+    - name: deploy-app
+      taskRef:
+        name: deploy-app
+      params:
+        - name: app-name
+          value: $(params.app-name)
+        - name: image-name
+          value: $(params.image-name)
+        - name: image-tag
+          value: $(params.image-tag)
+        - name: replicas
+          value: $(params.initial-replicas)
+      runAfter:
+        - build-image
+    
+    - name: scale-app
+      taskRef:
+        name: scale-app
+      params:
+        - name: app-name
+          value: $(params.app-name)
+        - name: replicas
+          value: $(params.scaled-replicas)
+      runAfter:
+        - deploy-app

@@ -1,0 +1,31 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: scale-app
+spec:
+  params:
+    - name: app-name
+      description: Name of the application to scale
+      type: string
+    - name: replicas
+      description: Number of replicas to scale to
+      type: string
+  steps:
+    - name: scale-deployment
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        
+        echo "Scaling $(params.app-name) to $(params.replicas) replicas..."
+        
+        # Scale the deployment
+        kubectl scale deployment $(params.app-name) --replicas=$(params.replicas)
+        
+        # Wait for scaling to complete
+        kubectl wait --for=condition=available --timeout=300s deployment/$(params.app-name)
+        
+        # Show current status
+        kubectl get deployment $(params.app-name)
+        kubectl get pods -l app=$(params.app-name)
+        
+        echo "Scaling completed successfully!"

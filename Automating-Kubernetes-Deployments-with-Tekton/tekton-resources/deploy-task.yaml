@@ -1,0 +1,70 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-app
+spec:
+  params:
+    - name: app-name
+      description: Name of the application
+      type: string
+    - name: image-name
+      description: Name of the container image
+      type: string
+    - name: image-tag
+      description: Tag of the container image
+      type: string
+      default: "latest"
+    - name: replicas
+      description: Number of replicas
+      type: string
+      default: "3"
+  steps:
+    - name: create-deployment
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        
+        # Create deployment YAML
+        cat > deployment.yaml << EOF
+        apiVersion: apps/v1
+        kind: Deployment
+        metadata:
+          name: $(params.app-name)
+          labels:
+            app: $(params.app-name)
+        spec:
+          replicas: $(params.replicas)
+          selector:
+            matchLabels:
+              app: $(params.app-name)
+          template:
+            metadata:
+              labels:
+                app: $(params.app-name)
+            spec:
+              containers:
+              - name: $(params.app-name)
+                image: $(params.image-name):$(params.image-tag)
+                ports:
+                - containerPort: 80
+        ---
+        apiVersion: v1
+        kind: Service
+        metadata:
+          name: $(params.app-name)-service
+        spec:
+          selector:
+            app: $(params.app-name)
+          ports:
+          - port: 80
+            targetPort: 80
+          type: NodePort
+        EOF
+        
+        # Apply the deployment
+        kubectl apply -f deployment.yaml
+        
+        # Wait for deployment to be ready
+        kubectl wait --for=condition=available --timeout=300s deployment/$(params.app-name)
+        
+        echo "Deployment completed successfully!"

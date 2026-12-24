@@ -1,0 +1,22 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: cicd-pipeline-run-1
+spec:
+  pipelineRef:
+    name: cicd-pipeline
+  params:
+    - name: app-name
+      value: "tekton-demo-app"
+    - name: image-name
+      value: "tekton-demo-app"
+    - name: image-tag
+      value: "v1.0.0"
+    - name: initial-replicas
+      value: "2"
+    - name: scaled-replicas
+      value: "4"
+  workspaces:
+    - name: source-code
+      persistentVolumeClaim:
+        claimName: source-code-pvc
