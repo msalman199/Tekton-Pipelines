@@ -1,0 +1,958 @@
+Lab 15: Integrating Tekton with Prometheus
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a Kubernetes cluster
+Deploy Prometheus to monitor Tekton pipeline performance
+Configure Prometheus to capture and store Tekton pipeline metrics
+Set up Grafana dashboards to visualize pipeline metrics
+Analyze pipeline performance data for real-time observability
+Understand the integration between Tekton, Prometheus, and Grafana for comprehensive monitoring
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML configuration files
+Basic knowledge of CI/CD pipeline concepts
+Understanding of monitoring and observability principles
+Experience with command-line interface operations
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Task 1: Environment Setup and Kubernetes Installation
+Subtask 1.1: Update System and Install Dependencies
+First, update your system and install essential tools:
+
+# Update package lists
+sudo apt update && sudo apt upgrade -y
+
+# Install required packages
+sudo apt install -y curl wget apt-transport-https ca-certificates gnupg lsb-release
+
+# Install Docker
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add user to docker group
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 1.2: Install kubectl and kind
+Install kubectl (Kubernetes command-line tool) and kind (Kubernetes in Docker):
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# Install kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Verify installations
+kubectl version --client
+kind version
+Subtask 1.3: Create Kubernetes Cluster
+Create a local Kubernetes cluster using kind:
+
+# Create kind cluster configuration
+cat <<EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 80
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 443
+    protocol: TCP
+  - containerPort: 30000
+    hostPort: 30000
+    protocol: TCP
+  - containerPort: 30001
+    hostPort: 30001
+    protocol: TCP
+  - containerPort: 30002
+    hostPort: 30002
+    protocol: TCP
+EOF
+
+# Create the cluster
+kind create cluster --config=kind-config.yaml --name=tekton-lab
+
+# Verify cluster is running
+kubectl cluster-info
+kubectl get nodes
+Task 2: Install and Configure Tekton Pipelines
+Subtask 2.1: Install Tekton Pipelines
+Install Tekton Pipelines components:
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Subtask 2.2: Install Tekton CLI
+Install the Tekton CLI tool for easier pipeline management:
+
+# Download and install tkn CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Subtask 2.3: Create Sample Tekton Pipeline
+Create a sample pipeline to generate metrics:
+
+# Create a namespace for our pipeline
+kubectl create namespace tekton-demo
+
+# Create a simple task
+cat <<EOF > hello-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: hello
+      image: ubuntu
+      command:
+        - echo
+      args:
+        - "Hello from Tekton!"
+    - name: sleep
+      image: ubuntu
+      command:
+        - sleep
+      args:
+        - "30"
+EOF
+
+# Apply the task
+kubectl apply -f hello-task.yaml
+
+# Create a pipeline
+cat <<EOF > hello-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: hello-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: hello-task-run
+      taskRef:
+        name: hello-task
+EOF
+
+# Apply the pipeline
+kubectl apply -f hello-pipeline.yaml
+
+# Verify resources
+kubectl get tasks,pipelines -n tekton-demo
+Task 3: Deploy Prometheus for Monitoring
+Subtask 3.1: Create Prometheus Namespace and Configuration
+Create a dedicated namespace and configuration for Prometheus:
+
+# Create monitoring namespace
+kubectl create namespace monitoring
+
+# Create Prometheus configuration
+cat <<EOF > prometheus-config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: monitoring
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+    
+    rule_files:
+      # - "first_rules.yml"
+      # - "second_rules.yml"
+    
+    scrape_configs:
+      - job_name: 'prometheus'
+        static_configs:
+          - targets: ['localhost:9090']
+      
+      - job_name: 'tekton-pipelines-controller'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - tekton-pipelines
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            action: keep
+            regex: tekton-pipelines-controller
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: \$1:\$2
+            target_label: __address__
+      
+      - job_name: 'tekton-pipelines-webhook'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - tekton-pipelines
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_label_app_kubernetes_io_name]
+            action: keep
+            regex: tekton-pipelines-webhook
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: \$1:\$2
+            target_label: __address__
+EOF
+
+# Apply the configuration
+kubectl apply -f prometheus-config.yaml
+Subtask 3.2: Deploy Prometheus Server
+Deploy Prometheus server with proper RBAC permissions:
+
+# Create RBAC for Prometheus
+cat <<EOF > prometheus-rbac.yaml
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: prometheus
+rules:
+- apiGroups: [""]
+  resources:
+  - nodes
+  - nodes/proxy
+  - services
+  - endpoints
+  - pods
+  verbs: ["get", "list", "watch"]
+- apiGroups:
+  - extensions
+  resources:
+  - ingresses
+  verbs: ["get", "list", "watch"]
+- nonResourceURLs: ["/metrics"]
+  verbs: ["get"]
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prometheus
+  namespace: monitoring
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: prometheus
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: prometheus
+subjects:
+- kind: ServiceAccount
+  name: prometheus
+  namespace: monitoring
+EOF
+
+# Apply RBAC
+kubectl apply -f prometheus-rbac.yaml
+
+# Create Prometheus deployment
+cat <<EOF > prometheus-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prometheus
+  namespace: monitoring
+  labels:
+    app: prometheus
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: prometheus
+  template:
+    metadata:
+      labels:
+        app: prometheus
+    spec:
+      serviceAccountName: prometheus
+      containers:
+      - name: prometheus
+        image: prom/prometheus:v2.45.0
+        args:
+          - '--config.file=/etc/prometheus/prometheus.yml'
+          - '--storage.tsdb.path=/prometheus/'
+          - '--web.console.libraries=/etc/prometheus/console_libraries'
+          - '--web.console.templates=/etc/prometheus/consoles'
+          - '--storage.tsdb.retention.time=200h'
+          - '--web.enable-lifecycle'
+        ports:
+        - containerPort: 9090
+        volumeMounts:
+        - name: prometheus-config-volume
+          mountPath: /etc/prometheus/
+        - name: prometheus-storage-volume
+          mountPath: /prometheus/
+      volumes:
+      - name: prometheus-config-volume
+        configMap:
+          defaultMode: 420
+          name: prometheus-config
+      - name: prometheus-storage-volume
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: prometheus-service
+  namespace: monitoring
+  annotations:
+      prometheus.io/scrape: 'true'
+      prometheus.io/port:   '9090'
+spec:
+  selector: 
+    app: prometheus
+  type: NodePort
+  ports:
+    - port: 8080
+      targetPort: 9090 
+      nodePort: 30000
+EOF
+
+# Apply Prometheus deployment
+kubectl apply -f prometheus-deployment.yaml
+
+# Wait for Prometheus to be ready
+kubectl wait --for=condition=Available deployment/prometheus -n monitoring --timeout=300s
+
+# Verify Prometheus is running
+kubectl get pods -n monitoring
+Subtask 3.3: Configure Tekton for Metrics Export
+Enable metrics collection in Tekton components:
+
+# Patch Tekton controller to enable metrics
+kubectl patch configmap config-observability -n tekton-pipelines --type merge -p '{"data":{"metrics.backend-destination":"prometheus","metrics.stackdriver-project-id":"","metrics.allow-stackdriver-custom-metrics":"false"}}'
+
+# Restart Tekton controller to apply changes
+kubectl rollout restart deployment/tekton-pipelines-controller -n tekton-pipelines
+kubectl rollout restart deployment/tekton-pipelines-webhook -n tekton-pipelines
+
+# Wait for rollout to complete
+kubectl rollout status deployment/tekton-pipelines-controller -n tekton-pipelines
+kubectl rollout status deployment/tekton-pipelines-webhook -n tekton-pipelines
+
+# Verify metrics endpoints are available
+kubectl get pods -n tekton-pipelines -o wide
+Task 4: Install and Configure Grafana
+Subtask 4.1: Deploy Grafana
+Install Grafana for visualizing Prometheus metrics:
+
+# Create Grafana deployment
+cat <<EOF > grafana-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: grafana
+  namespace: monitoring
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: grafana
+  template:
+    metadata:
+      labels:
+        app: grafana
+    spec:
+      containers:
+      - name: grafana
+        image: grafana/grafana:10.0.0
+        ports:
+        - containerPort: 3000
+        env:
+        - name: GF_SECURITY_ADMIN_PASSWORD
+          value: "admin123"
+        volumeMounts:
+        - name: grafana-storage
+          mountPath: /var/lib/grafana
+      volumes:
+      - name: grafana-storage
+        emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: grafana-service
+  namespace: monitoring
+spec:
+  selector:
+    app: grafana
+  type: NodePort
+  ports:
+    - port: 3000
+      targetPort: 3000
+      nodePort: 30001
+EOF
+
+# Apply Grafana deployment
+kubectl apply -f grafana-deployment.yaml
+
+# Wait for Grafana to be ready
+kubectl wait --for=condition=Available deployment/grafana -n monitoring --timeout=300s
+
+# Verify Grafana is running
+kubectl get pods -n monitoring
+Subtask 4.2: Configure Grafana Data Source
+Create a script to configure Prometheus as a data source in Grafana:
+
+# Wait for Grafana to be fully ready
+sleep 30
+
+# Get Grafana pod name
+GRAFANA_POD=$(kubectl get pods -n monitoring -l app=grafana -o jsonpath='{.items[0].metadata.name}')
+
+# Configure Prometheus data source
+cat <<EOF > datasource.json
+{
+  "name": "Prometheus",
+  "type": "prometheus",
+  "url": "http://prometheus-service.monitoring.svc.cluster.local:8080",
+  "access": "proxy",
+  "isDefault": true
+}
+EOF
+
+# Add data source to Grafana
+kubectl exec -n monitoring $GRAFANA_POD -- curl -X POST \
+  -H "Content-Type: application/json" \
+  -d @- http://admin:admin123@localhost:3000/api/datasources <<< "$(cat datasource.json)"
+Task 5: Generate Pipeline Metrics
+Subtask 5.1: Run Sample Pipelines
+Execute multiple pipeline runs to generate metrics data:
+
+# Create and run multiple pipeline instances
+for i in {1..5}; do
+  cat <<EOF > pipelinerun-$i.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: hello-pipeline-run-$i
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: hello-pipeline
+EOF
+  
+  kubectl apply -f pipelinerun-$i.yaml
+  echo "Started pipeline run $i"
+  sleep 10
+done
+
+# Monitor pipeline runs
+kubectl get pipelineruns -n tekton-demo
+
+# Wait for some runs to complete
+sleep 60
+
+# Check status of pipeline runs
+tkn pipelinerun list -n tekton-demo
+Subtask 5.2: Create Additional Tasks for Variety
+Create different types of tasks to generate diverse metrics:
+
+# Create a failing task
+cat <<EOF > failing-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: failing-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: fail-step
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'This task will fail' && exit 1"
+EOF
+
+kubectl apply -f failing-task.yaml
+
+# Create a pipeline with the failing task
+cat <<EOF > failing-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: failing-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: failing-task-run
+      taskRef:
+        name: failing-task
+EOF
+
+kubectl apply -f failing-pipeline.yaml
+
+# Run the failing pipeline
+cat <<EOF > failing-pipelinerun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: failing-pipeline-run
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: failing-pipeline
+EOF
+
+kubectl apply -f failing-pipelinerun.yaml
+
+# Create a long-running task
+cat <<EOF > long-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: long-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: long-step
+      image: ubuntu
+      command:
+        - sleep
+      args:
+        - "120"
+EOF
+
+kubectl apply -f long-task.yaml
+
+# Create pipeline with long-running task
+cat <<EOF > long-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: long-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: long-task-run
+      taskRef:
+        name: long-task
+EOF
+
+kubectl apply -f long-pipeline.yaml
+
+# Run the long pipeline
+cat <<EOF > long-pipelinerun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: long-pipeline-run
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: long-pipeline
+EOF
+
+kubectl apply -f long-pipelinerun.yaml
+Task 6: Access and Configure Monitoring Dashboards
+Subtask 6.1: Access Prometheus Web Interface
+Access Prometheus to verify metrics collection:
+
+# Get the external IP for Prometheus (using localhost for kind)
+echo "Prometheus is accessible at: http://localhost:30000"
+
+# Check if metrics are being collected
+echo "You can now access Prometheus at http://localhost:30000"
+echo "Try these queries in Prometheus:"
+echo "1. tekton_pipelinerun_duration_seconds"
+echo "2. tekton_pipelinerun_count"
+echo "3. tekton_taskrun_duration_seconds"
+echo "4. up{job=\"tekton-pipelines-controller\"}"
+Subtask 6.2: Access Grafana and Create Dashboard
+Access Grafana and create a dashboard for Tekton metrics:
+
+# Access information for Grafana
+echo "Grafana is accessible at: http://localhost:30001"
+echo "Username: admin"
+echo "Password: admin123"
+
+# Create a basic dashboard configuration
+cat <<EOF > tekton-dashboard.json
+{
+  "dashboard": {
+    "id": null,
+    "title": "Tekton Pipeline Metrics",
+    "tags": ["tekton"],
+    "timezone": "browser",
+    "panels": [
+      {
+        "id": 1,
+        "title": "Pipeline Run Duration",
+        "type": "graph",
+        "targets": [
+          {
+            "expr": "tekton_pipelinerun_duration_seconds",
+            "legendFormat": "{{pipeline}} - {{namespace}}"
+          }
+        ],
+        "yAxes": [
+          {
+            "label": "Duration (seconds)"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 0,
+          "y": 0
+        }
+      },
+      {
+        "id": 2,
+        "title": "Pipeline Run Count",
+        "type": "singlestat",
+        "targets": [
+          {
+            "expr": "sum(tekton_pipelinerun_count)",
+            "legendFormat": "Total Runs"
+          }
+        ],
+        "gridPos": {
+          "h": 8,
+          "w": 12,
+          "x": 12,
+          "y": 0
+        }
+      }
+    ],
+    "time": {
+      "from": "now-1h",
+      "to": "now"
+    },
+    "refresh": "5s"
+  }
+}
+EOF
+
+echo "Dashboard configuration created. You can import this into Grafana manually."
+Subtask 6.3: Verify Metrics Collection
+Verify that metrics are being properly collected and displayed:
+
+# Check Tekton controller logs for metrics
+kubectl logs -n tekton-pipelines deployment/tekton-pipelines-controller | grep -i metric
+
+# Check if Prometheus is scraping Tekton endpoints
+kubectl exec -n monitoring deployment/prometheus -- wget -qO- http://localhost:9090/api/v1/targets | grep tekton
+
+# List all available Tekton metrics
+echo "Available Tekton metrics should include:"
+echo "- tekton_pipelinerun_duration_seconds"
+echo "- tekton_pipelinerun_count"
+echo "- tekton_taskrun_duration_seconds"
+echo "- tekton_taskrun_count"
+
+# Check pipeline run status
+kubectl get pipelineruns -n tekton-demo -o wide
+Task 7: Analyze Pipeline Performance
+Subtask 7.1: Query Specific Metrics
+Use Prometheus queries to analyze pipeline performance:
+
+# Create a script to demonstrate metric queries
+cat <<EOF > query-metrics.sh
+#!/bin/bash
+
+echo "=== Tekton Pipeline Metrics Analysis ==="
+echo ""
+
+echo "1. Accessing Prometheus at http://localhost:30000"
+echo "2. Try these PromQL queries:"
+echo ""
+
+echo "Pipeline Run Duration:"
+echo "tekton_pipelinerun_duration_seconds"
+echo ""
+
+echo "Pipeline Run Count by Status:"
+echo "sum by (status) (tekton_pipelinerun_count)"
+echo ""
+
+echo "Task Run Duration:"
+echo "tekton_taskrun_duration_seconds"
+echo ""
+
+echo "Average Pipeline Duration:"
+echo "avg(tekton_pipelinerun_duration_seconds)"
+echo ""
+
+echo "Failed Pipeline Runs:"
+echo "tekton_pipelinerun_count{status=\"Failed\"}"
+echo ""
+
+echo "Successful Pipeline Runs:"
+echo "tekton_pipelinerun_count{status=\"Succeeded\"}"
+echo ""
+
+echo "=== Grafana Dashboard at http://localhost:30001 ==="
+echo "Username: admin"
+echo "Password: admin123"
+EOF
+
+chmod +x query-metrics.sh
+./query-metrics.sh
+Subtask 7.2: Monitor Real-time Pipeline Execution
+Monitor pipeline execution in real-time:
+
+# Start a continuous pipeline run for monitoring
+cat <<EOF > continuous-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: monitoring-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: step1
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 1 starting' && sleep 20 && echo 'Step 1 completed'"
+    - name: step2
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 2 starting' && sleep 15 && echo 'Step 2 completed'"
+    - name: step3
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 3 starting' && sleep 10 && echo 'Step 3 completed'"
+---
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: monitoring-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: monitoring-task-run
+      taskRef:
+        name: monitoring-task
+EOF
+
+kubectl apply -f continuous-pipeline.yaml
+
+# Run the monitoring pipeline
+cat <<EOF > monitoring-pipelinerun.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: monitoring-pipeline-run
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: monitoring-pipeline
+EOF
+
+kubectl apply -f monitoring-pipelinerun.yaml
+
+# Monitor the pipeline run
+echo "Monitoring pipeline execution..."
+tkn pipelinerun logs monitoring-pipeline-run -n tekton-demo -f
+Task 8: Troubleshooting and Verification
+Subtask 8.1: Verify All Components
+Perform comprehensive verification of the monitoring setup:
+
+# Create verification script
+cat <<EOF > verify-setup.sh
+#!/bin/bash
+
+echo "=== Tekton-Prometheus Integration Verification ==="
+echo ""
+
+echo "1. Checking Kubernetes cluster status..."
+kubectl get nodes
+echo ""
+
+echo "2. Checking Tekton components..."
+kubectl get pods -n tekton-pipelines
+echo ""
+
+echo "3. Checking monitoring components..."
+kubectl get pods -n monitoring
+echo ""
+
+echo "4. Checking Tekton demo resources..."
+kubectl get tasks,pipelines,pipelineruns -n tekton-demo
+echo ""
+
+echo "5. Checking service endpoints..."
+kubectl get services -n monitoring
+echo ""
+
+echo "6. Testing Prometheus connectivity..."
+if curl -s http://localhost:30000/-/healthy > /dev/null; then
+    echo "✓ Prometheus is accessible"
+else
+    echo "✗ Prometheus is not accessible"
+fi
+echo ""
+
+echo "7. Testing Grafana connectivity..."
+if curl -s http://localhost:30001/api/health > /dev/null; then
+    echo "✓ Grafana is accessible"
+else
+    echo "✗ Grafana is not accessible"
+fi
+echo ""
+
+echo "8. Checking for Tekton metrics..."
+kubectl exec -n monitoring deployment/prometheus -- wget -qO- 'http://localhost:9090/api/v1/query?query=up{job=~"tekton.*"}' 2>/dev/null | grep -q '"status":"success"' && echo "✓ Tekton metrics are available" || echo "✗ Tekton metrics not found"
+echo ""
+
+echo "=== Access Information ==="
+echo "Prometheus: http://localhost:30000"
+echo "Grafana: http://localhost:30001 (admin/admin123)"
+echo ""
+EOF
+
+chmod +x verify-setup.sh
+./verify-setup.sh
+Subtask 8.2: Common Troubleshooting
+Address common issues that might occur:
+
+# Create troubleshooting guide
+cat <<EOF > troubleshooting.md
+# Tekton-Prometheus Integration Troubleshooting
+
+## Common Issues and Solutions
+
+### 1. Prometheus not scraping Tekton metrics
+**Problem**: No Tekton metrics visible in Prometheus
+**Solution**: 
+- Check if Tekton controller has metrics enabled
+- Verify RBAC permissions for Prometheus
+- Check Prometheus configuration
+
+### 2. Grafana cannot connect to Prometheus
+**Problem**: Grafana shows "Data source not found"
+**Solution**:
+- Verify Prometheus service is running
+- Check service names and ports in configuration
+- Ensure both services are in the same namespace or accessible
+
+### 3. Pipeline runs not generating metrics
+**Problem**: No pipeline metrics despite running pipelines
+**Solution**:
+- Ensure observability is configured in Tekton
+- Check if pipeline runs are completing successfully
+- Verify metrics backend is set to prometheus
+
+### 4. Services not accessible via NodePort
+**Problem**: Cannot access Prometheus/Grafana via browser
+**Solution**:
+- Check if kind cluster port mappings are correct
+- Verify services are using correct NodePort values
+- Ensure firewall allows traffic on specified ports
+
+## Diagnostic Commands
+
+# Check Tekton controller configuration
+kubectl get configmap config-observability -n tekton-pipelines -o yaml
+
+# Check Prometheus targets
+kubectl exec -n monitoring deployment/prometheus -- wget -qO- http://localhost:9090/api/v1/targets
+
+# Check service endpoints
+kubectl get endpoints -n monitoring
+
+# View Tekton controller logs
+kubectl logs -n tekton-pipelines deployment/tekton-pipelines-controller
+
+# Check Prometheus logs
+kubectl logs -n monitoring deployment/prometheus
+EOF
+
+echo "Troubleshooting guide created: troubleshooting.md"
+Conclusion
+Congratulations! You have successfully completed Lab 15: Integrating Tekton with Prometheus. In this comprehensive lab, you have accomplished the following:
+
+Key Achievements
+Environment Setup: Successfully set up a complete Kubernetes environment using kind, providing a solid foundation for running Tekton pipelines and monitoring tools.
+
+Tekton Installation: Installed and configured Tekton Pipelines, including the CLI tools, and created sample pipelines to generate meaningful metrics data.
+
+Prometheus Deployment: Deployed Prometheus with proper configuration to scrape metrics from Tekton components, including the controller and webhook services.
+
+Grafana Integration: Set up Grafana for visualization and configured it to use Prometheus as a data source for creating comprehensive dashboards.
+
+Metrics Generation: Created various types of pipeline runs (successful, failing, and long-running) to generate diverse metrics for analysis.
+
+Real-time Monitoring: Established a complete monitoring pipeline that provides real-time observability into Tekton pipeline performance and execution.
+
+Why This Matters
+This integration between Tekton and Prometheus is crucial for modern DevOps practices because it provides:
+
+Performance Insights: Understanding how long pipelines take to execute and identifying bottlenecks
+Reliability Monitoring: Tracking success and failure rates of pipeline executions
+Resource Optimization: Monitoring resource usage to optimize pipeline efficiency
+Proactive Issue Detection: Early identification of problems before they impact production deployments
+Historical Analysis: Long-term trend analysis for continuous improvement
+Next Steps
+With this monitoring setup in place, you can:
+
+Create custom Grafana dashboards tailored to your specific pipeline metrics
+Set up alerting rules in Prometheus for pipeline failures or performance degradation
+Integrate with other monitoring tools in your observability stack
+Scale the monitoring solution to handle production workloads
+Implement advanced PromQL queries for deeper pipeline analysis
+This lab has provided you with the foundational knowledge and practical experience needed to implement comprehensive monitoring for Tekton pipelines in production environments, enabling data-driven decisions for your CI/CD processes.

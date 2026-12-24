@@ -1,0 +1,8 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: hello-pipeline-run-4
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: hello-pipeline

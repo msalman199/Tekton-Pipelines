@@ -1,0 +1,39 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: monitoring-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: step1
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 1 starting' && sleep 20 && echo 'Step 1 completed'"
+    - name: step2
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 2 starting' && sleep 15 && echo 'Step 2 completed'"
+    - name: step3
+      image: ubuntu
+      command:
+        - sh
+      args:
+        - -c
+        - "echo 'Step 3 starting' && sleep 10 && echo 'Step 3 completed'"
+---
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: monitoring-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: monitoring-task-run
+      taskRef:
+        name: monitoring-task

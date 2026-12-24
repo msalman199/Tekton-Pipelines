@@ -1,0 +1,19 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: hello-task
+  namespace: tekton-demo
+spec:
+  steps:
+    - name: hello
+      image: ubuntu
+      command:
+        - echo
+      args:
+        - "Hello from Tekton!"
+    - name: sleep
+      image: ubuntu
+      command:
+        - sleep
+      args:
+        - "30"

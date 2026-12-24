@@ -1,0 +1,8 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: monitoring-pipeline-run
+  namespace: tekton-demo
+spec:
+  pipelineRef:
+    name: monitoring-pipeline

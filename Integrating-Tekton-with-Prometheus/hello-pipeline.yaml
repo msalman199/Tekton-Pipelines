@@ -1,0 +1,10 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: hello-pipeline
+  namespace: tekton-demo
+spec:
+  tasks:
+    - name: hello-task-run
+      taskRef:
+        name: hello-task
