@@ -1,0 +1,12 @@
+apiVersion: tekton.dev/v1
+kind: TaskRun
+metadata:
+  name: helm-deploy-run
+spec:
+  taskRef:
+    name: helm-deploy
+  params:
+    - name: release-name
+      value: sample-app-release
+    - name: namespace
+      value: tekton-helm-demo

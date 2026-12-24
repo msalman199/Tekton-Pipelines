@@ -1,0 +1,31 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: helm-deploy
+spec:
+  params:
+    - name: release-name
+      type: string
+    - name: namespace
+      type: string
+      default: default
+  volumes:
+    - name: chart-volume
+      hostPath:
+        path: /sample-app-chart
+        type: Directory
+  steps:
+    - name: helm-deploy
+      image: alpine/helm:3.12.0
+      volumeMounts:
+        - name: chart-volume
+          mountPath: /chart
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Installing/upgrading release $(params.release-name) in namespace $(params.namespace)"
+        kubectl create namespace $(params.namespace) --dry-run=client -o yaml | kubectl apply -f -
+        helm upgrade --install $(params.release-name) /chart \
+          --namespace $(params.namespace) \
+          --wait
+        echo "Deployment completed successfully"

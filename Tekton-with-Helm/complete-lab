@@ -1,0 +1,279 @@
+Lab: Deploying Applications with Tekton and Helm
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand how a Tekton Task can invoke Helm to deploy an application to Kubernetes
+Build a minimal Helm chart for a simple web application
+Run a Tekton Task that installs the chart into a local Kubernetes cluster using helm upgrade --install
+Verify and troubleshoot a Helm release deployed through a Tekton pipeline
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Basic familiarity with YAML syntax
+Basic command-line experience
+This lab uses a Linux machine with no pre-installed tools. Install the required tools with the exact commands below.
+
+# Docker (required to build images and run kind)
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER
+newgrp docker
+docker --version
+
+# kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+chmod +x kubectl
+sudo mv kubectl /usr/local/bin/
+kubectl version --client
+
+# kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+kind version
+
+# Helm
+curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+helm version
+
+# Tekton CLI (tkn)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz tkn
+sudo mv tkn /usr/local/bin/
+tkn version
+Create the local cluster that the rest of the lab uses:
+
+kind create cluster --name tekton-helm-lab
+kubectl cluster-info --context kind-tekton-helm-lab
+kubectl get nodes
+Expected result: kubectl get nodes shows one node named tekton-helm-lab-control-plane with status Ready.
+
+Install Tekton Pipelines into the cluster:
+
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+kubectl get pods -n tekton-pipelines
+Expected result: all pods in the tekton-pipelines namespace show STATUS Running and READY 1/1.
+
+Task 1: Build the Application Image and a Minimal Helm Chart
+Step 1.1: Create the sample application
+mkdir -p ~/tekton-helm-lab/sample-app
+cd ~/tekton-helm-lab/sample-app
+
+cat << 'EOF' > index.html
+<!DOCTYPE html>
+<html>
+<head><title>Tekton Helm Lab</title></head>
+<body>
+<h1>Welcome to the Tekton with Helm Lab</h1>
+<p>This page was deployed by a Tekton Task running Helm.</p>
+</body>
+</html>
+EOF
+
+cat << 'EOF' > Dockerfile
+FROM nginx:alpine
+COPY index.html /usr/share/nginx/html/
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]
+EOF
+
+docker build -t sample-app:v1.0 .
+Deliverable: docker images | grep sample-app shows an image tagged sample-app:v1.0.
+
+Step 1.2: Load the image into the kind cluster
+kind clusters run in Docker and cannot pull images from your local Docker daemon automatically, so the image must be loaded explicitly into the cluster's container runtime.
+
+kind load docker-image sample-app:v1.0 --name=tekton-helm-lab
+Expected output includes lines similar to:
+
+Image: "sample-app:v1.0" with ID "sha256:..." not yet present on node "tekton-helm-lab-control-plane", loading...
+Deliverable: the command completes with no error. You can confirm the image is present on the node with:
+
+docker exec -it tekton-helm-lab-control-plane crictl images | grep sample-app
+Expected result: a line showing repository docker.io/library/sample-app (or sample-app) with tag v1.0.
+
+Step 1.3: Create a minimal Helm chart
+Rather than generating the full default helm create scaffold, we build a small, fully custom chart with exactly three template files. This keeps every line of the chart under our control and avoids unused boilerplate.
+
+mkdir -p ~/tekton-helm-lab/helm-charts/sample-app-chart/templates
+cd ~/tekton-helm-lab/helm-charts/sample-app-chart
+
+cat << 'EOF' > Chart.yaml
+apiVersion: v2
+name: sample-app-chart
+description: A minimal Helm chart for the sample application
+type: application
+version: 0.1.0
+appVersion: "1.0"
+EOF
+
+cat << 'EOF' > values.yaml
+replicaCount: 1
+
+image:
+  repository: sample-app
+  tag: "v1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 80
+EOF
+
+cat << 'EOF' > templates/deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}-sample-app
+  labels:
+    app: {{ .Release.Name }}-sample-app
+spec:
+  replicas: {{ .Values.replicaCount }}
+  selector:
+    matchLabels:
+      app: {{ .Release.Name }}-sample-app
+  template:
+    metadata:
+      labels:
+        app: {{ .Release.Name }}-sample-app
+    spec:
+      containers:
+        - name: sample-app
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          ports:
+            - containerPort: 80
+EOF
+
+cat << 'EOF' > templates/service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-sample-app
+  labels:
+    app: {{ .Release.Name }}-sample-app
+spec:
+  type: {{ .Values.service.type }}
+  ports:
+    - port: {{ .Values.service.port }}
+      targetPort: 80
+      protocol: TCP
+  selector:
+    app: {{ .Release.Name }}-sample-app
+EOF
+
+helm lint .
+Deliverable: helm lint . prints 1 chart(s) linted, 0 chart(s) failed.
+
+Note the fixed label app: {{ .Release.Name }}-sample-app used consistently across the Deployment's pod template, the Deployment selector, and the Service selector. Because this label is a literal string defined once in this chart (not the generated app.kubernetes.io/instance label from helm create), it is guaranteed to match between the Service and its target Pods regardless of release name.
+
+Step 1.4: Make the chart available to Tekton via hostPath
+Tekton Tasks run in pods inside the cluster and cannot see files on your workstation unless those files are mounted into the pod. Since kind runs Kubernetes nodes as Docker containers, the simplest correct way to expose a local directory to a Task is a hostPath volume mounted into the Task's pod, pointing at a path inside the kind node container. We copy the chart into the kind node using docker cp, then mount that same path with hostPath.
+
+docker cp ~/tekton-helm-lab/helm-charts/sample-app-chart \
+  tekton-helm-lab-control-plane:/sample-app-chart
+
+docker exec tekton-helm-lab-control-plane ls /sample-app-chart
+Expected result: the listing shows Chart.yaml, values.yaml, and templates.
+
+Task 1 deliverable: a built and cluster-loaded sample-app:v1.0 image, a linted Helm chart, and the chart copied into the kind node at /sample-app-chart.
+
+Task 2: Deploy the Chart with a Tekton Task
+Step 2.1: Create a Task that runs Helm
+This Task mounts the hostPath directory /sample-app-chart (from the kind node's filesystem) directly into the step container, then runs helm upgrade --install against it. No copy or workaround pod is needed because hostPath gives the Task pod direct access to files already on the node.
+
+mkdir -p ~/tekton-helm-lab/tekton-resources
+cd ~/tekton-helm-lab/tekton-resources
+
+cat << 'EOF' > helm-deploy-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: helm-deploy
+spec:
+  params:
+    - name: release-name
+      type: string
+    - name: namespace
+      type: string
+      default: default
+  volumes:
+    - name: chart-volume
+      hostPath:
+        path: /sample-app-chart
+        type: Directory
+  steps:
+    - name: helm-deploy
+      image: alpine/helm:3.12.0
+      volumeMounts:
+        - name: chart-volume
+          mountPath: /chart
+      script: |
+        #!/bin/sh
+        set -e
+        echo "Installing/upgrading release $(params.release-name) in namespace $(params.namespace)"
+        kubectl create namespace $(params.namespace) --dry-run=client -o yaml | kubectl apply -f -
+        helm upgrade --install $(params.release-name) /chart \
+          --namespace $(params.namespace) \
+          --wait
+        echo "Deployment completed successfully"
+EOF
+
+kubectl apply -f helm-deploy-task.yaml
+Deliverable: kubectl get task helm-deploy shows the Task exists.
+
+Step 2.2: Run the Task
+cat << 'EOF' > helm-deploy-run.yaml
+apiVersion: tekton.dev/v1beta1
+kind: TaskRun
+metadata:
+  name: helm-deploy-run
+spec:
+  taskRef:
+    name: helm-deploy
+  params:
+    - name: release-name
+      value: sample-app-release
+    - name: namespace
+      value: tekton-helm-demo
+EOF
+
+kubectl apply -f helm-deploy-run.yaml
+
+# Wait for the TaskRun to finish, then check its result
+kubectl wait --for=condition=Succeeded taskrun/helm-deploy-run --timeout=180s
+tkn taskrun logs helm-deploy-run
+Expected result: kubectl wait prints taskrun.tekton.dev/helm-deploy-run condition met, and the logs end with Deployment completed successfully.
+
+Step 2.3: Verify the deployment
+helm list -n tekton-helm-demo
+kubectl get pods -n tekton-helm-demo
+kubectl get svc -n tekton-helm-demo
+Deliverable/expected result:
+
+helm list -n tekton-helm-demo shows a release named sample-app-release with STATUS deployed.
+kubectl get pods -n tekton-helm-demo shows one pod with STATUS Running and READY 1/1.
+kubectl get svc -n tekton-helm-demo shows a service named sample-app-release-sample-app of TYPE ClusterIP.
+Step 2.4: Test the application through the Service
+Because the Service selector app: sample-app-release-sample-app exactly matches the Pod label set by the chart, a request to the Service reaches the running Pod.
+
+kubectl run test-client --image=curlimages/curl:8.6.0 --restart=Never -n tekton-helm-demo --rm -it -- \
+  curl -s http://sample-app-release-sample-app.tekton-helm-demo.svc.cluster.local
+Expected result: the command prints the HTML from index.html, including the line Welcome to the Tekton with Helm Lab.
+
+Task 2 deliverable: a running Tekton TaskRun that installed the chart via Helm, plus a confirmed HTTP response from the deployed pod through its Service.
+
+Expected Outcomes
+A local kind cluster running Tekton Pipelines, with a custom application image loaded into it
+A minimal, lint-clean Helm chart deployed successfully by a Tekton Task using helm upgrade --install
+A verified end-to-end path from Task execution to a working HTTP response from the deployed pod
+Troubleshooting
+Error: TaskRun stays in Unknown status and tkn taskrun logs shows nothing. Fix: the step pod is likely still pulling the alpine/helm:3.12.0 image. Check with kubectl get pods -n default | grep helm-deploy-run and wait, or run kubectl describe pod <pod-name> to see the pull status.
+
+Error: helm upgrade --install fails with Error: INSTALLATION FAILED: create: failed to create: namespaces "tekton-helm-demo" not found. Fix: the namespace-create step did not run first. Re-apply the Task with kubectl apply -f helm-deploy-task.yaml to ensure the kubectl create namespace ... | kubectl apply -f - line is present, then delete and re-create the TaskRun: kubectl delete taskrun helm-deploy-run && kubectl apply -f helm-deploy-run.yaml.
+
+Error: the curl test pod returns curl: (6) Could not resolve host or hangs with no response. Fix: confirm the Service selector matches the Pod labels with kubectl get pods -n tekton-helm-demo --show-labels and kubectl get svc sample-app-release-sample-app -n tekton-helm-demo -o yaml; both should show app: sample-app-release-sample-app. If they differ, the chart templates were edited incorrectly; reapply Step 1.3 exactly as written and re-run helm upgrade --install.
+
+Conclusion
+In this lab you built a complete, working integration between Tekton and Helm on a local kind cluster: you packaged a simple web application into a Docker image, loaded it into the cluster, authored a minimal three-template Helm chart, and exposed that chart to a Tekton Task using a hostPath volume mounted directly from the kind node's filesystem. Running the Task triggered helm upgrade --install, and you confirmed success by inspecting the Helm release status, the resulting Pod and Service, and a live HTTP response fetched through the Service's cluster-internal DNS name. This gives you a concrete, defensible pattern for driving Helm-based deployments from Tekton automation, along with the troubleshooting steps needed when the Task, the namespace, or the Service selector do not behave as expected.
