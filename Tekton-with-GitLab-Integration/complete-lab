@@ -1,0 +1,646 @@
+Lab 19: Tekton with GitLab Integration
+Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a single-node Kubernetes cluster
+Set up GitLab Community Edition locally for source code management
+Create Tekton Tasks and a Pipeline that clones, builds, and tests an application
+Integrate GitLab with Tekton using webhook triggers via Tekton Triggers
+Troubleshoot common integration issues between GitLab and Tekton
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with Git version control
+Knowledge of YAML syntax
+Understanding of CI/CD pipeline concepts
+Basic Linux command-line experience
+Familiarity with Docker containers
+This lab uses a Linux machine (bare metal or VM) with at least 4 CPUs and 8 GB RAM available. All required tools are installed during the lab. You will need:
+
+# Verify you have sudo access before starting
+sudo -v
+Task 1: Set Up the Cluster, Tekton, and GitLab
+Subtask 1.1: Install Docker and a Local Kubernetes Cluster
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install essential tools
+sudo apt install -y curl wget git vim unzip apt-transport-https ca-certificates gnupg lsb-release
+
+# Install Docker
+curl -fsSL https://download.docker.com/linux/ubuntu/gpg | sudo gpg --dearmor -o /usr/share/keyrings/docker-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/docker-archive-keyring.gpg] https://download.docker.com/linux/ubuntu $(lsb_release -cs) stable" | sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+sudo apt update
+sudo apt install -y docker-ce docker-ce-cli containerd.io
+
+# Add current user to docker group (log out/in or run newgrp for this to take effect)
+sudo usermod -aG docker $USER
+newgrp docker <<EOF
+docker --version
+EOF
+
+# Install kubectl (latest stable release)
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+rm -f kubectl
+
+# Install Kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.23.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Create Kind cluster configuration with NodePort mapping for Tekton Triggers
+cat > kind-config.yaml << 'EOF'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  extraPortMappings:
+  - containerPort: 30080
+    hostPort: 30080
+    protocol: TCP
+EOF
+
+# Create the cluster
+kind create cluster --config=kind-config.yaml --name=tekton-lab
+
+# Verify the cluster is running
+kubectl cluster-info
+kubectl get nodes
+Expected result: kubectl get nodes shows one node named tekton-lab-control-plane in Ready status.
+
+Subtask 1.2: Install Tekton Pipelines, Triggers, and Dashboard
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Install Tekton Triggers
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/triggers/latest/release.yaml
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/triggers/latest/interceptors.yaml
+
+# Install Tekton Dashboard
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/dashboard/latest/release.yaml
+
+# Wait for the core components to become ready
+kubectl wait --for=condition=ready pod --all -n tekton-pipelines --timeout=300s
+
+# Verify installation
+kubectl get pods -n tekton-pipelines
+Deliverable: all pods in the tekton-pipelines namespace (including tekton-pipelines-controller, tekton-pipelines-webhook, tekton-triggers-controller, tekton-triggers-webhook, and tekton-dashboard) show STATUS: Running.
+
+Subtask 1.3: Install GitLab Community Edition
+# Create GitLab data directories
+sudo mkdir -p /srv/gitlab/config /srv/gitlab/logs /srv/gitlab/data
+sudo chown -R $USER:$USER /srv/gitlab
+
+# Run GitLab CE in a container, mapped to alternate host ports so it does not conflict
+# with the Kind cluster's use of standard ports
+docker run --detach \
+  --hostname localhost \
+  --publish 8929:8929 --publish 2224:22 \
+  --name gitlab \
+  --restart always \
+  --volume /srv/gitlab/config:/etc/gitlab \
+  --volume /srv/gitlab/logs:/var/log/gitlab \
+  --volume /srv/gitlab/data:/var/opt/gitlab \
+  --shm-size 256m \
+  -e GITLAB_OMNIBUS_CONFIG="external_url 'http://localhost:8929'; gitlab_rails['gitlab_shell_ssh_port'] = 2224;" \
+  gitlab/gitlab-ce:latest
+
+# GitLab takes several minutes to initialize. Poll until the health endpoint responds.
+echo "Waiting for GitLab to become ready..."
+until curl -s -o /dev/null -w "%{http_code}" http://localhost:8929/-/readiness | grep -q "200"; do
+  echo "Still starting..."
+  sleep 15
+done
+echo "GitLab is ready."
+
+# Retrieve the initial root password
+docker exec -it gitlab grep 'Password:' /etc/gitlab/initial_root_password
+Deliverable: the readiness loop exits with "GitLab is ready." and you have recorded the root password. Open http://localhost:8929 in a browser and log in as root with that password.
+
+Task 2: Create the Sample Project and Tekton Pipeline
+Subtask 2.1: Create a GitLab Project with Sample Application Code
+In the GitLab web UI, create a new blank project named tekton-demo-app with Visibility Level set to Public, owned by root. Then, on your lab machine:
+
+# Clone the empty project
+git clone http://localhost:8929/root/tekton-demo-app.git
+cd tekton-demo-app
+
+# Configure a local git identity for commits in this lab
+git config user.email "student@example.com"
+git config user.name "Lab Student"
+
+# Create package.json
+cat > package.json << 'EOF'
+{
+  "name": "tekton-demo-app",
+  "version": "1.0.0",
+  "description": "Demo application for Tekton pipeline",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js",
+    "test": "node test.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2"
+  }
+}
+EOF
+
+# Create the application
+cat > app.js << 'EOF'
+const express = require('express');
+const app = express();
+const port = process.env.PORT || 3000;
+
+app.get('/', (req, res) => {
+  res.json({
+    message: 'Hello from Tekton Demo App!',
+    version: '1.0.0',
+    timestamp: new Date().toISOString()
+  });
+});
+
+app.get('/health', (req, res) => {
+  res.json({ status: 'healthy' });
+});
+
+if (require.main === module) {
+  app.listen(port, () => {
+    console.log(`App listening at http://localhost:${port}`);
+  });
+}
+
+module.exports = app;
+EOF
+
+# Create a basic test file (no external test framework needed)
+cat > test.js << 'EOF'
+console.log('Running tests...');
+
+const app = require('./app.js');
+
+if (app) {
+  console.log('App module loads correctly');
+} else {
+  console.log('App module failed to load');
+  process.exit(1);
+}
+
+console.log('All tests passed!');
+process.exit(0);
+EOF
+
+# Create Dockerfile
+cat > Dockerfile << 'EOF'
+FROM node:18-alpine
+WORKDIR /app
+COPY package*.json ./
+RUN npm install --omit=dev
+COPY . .
+EXPOSE 3000
+CMD ["npm", "start"]
+EOF
+
+cat > .gitignore << 'EOF'
+node_modules/
+npm-debug.log
+.env
+EOF
+
+git add .
+git commit -m "Initial commit: add Node.js demo application"
+git branch -M main
+git push -u origin main
+Deliverable: git push succeeds, and refreshing the project page in GitLab shows app.js, test.js, Dockerfile, and package.json in the main branch.
+
+Subtask 2.2: Create Tekton Tasks for Clone, Build, and Test
+mkdir -p ~/tekton-resources
+cd ~/tekton-resources
+
+# Task 1: clone the repository into a shared workspace
+cat > git-clone-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: git-clone
+spec:
+  description: Clone a git repository into the shared workspace
+  params:
+    - name: url
+      type: string
+      description: Repository URL to clone from
+    - name: revision
+      type: string
+      default: "main"
+      description: Revision to checkout
+  workspaces:
+    - name: output
+      description: Destination workspace for the cloned source
+  steps:
+    - name: clone
+      image: alpine/git:latest
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "Cloning $(params.url) at revision $(params.revision)"
+        rm -rf $(workspaces.output.path)/source
+        git clone $(params.url) $(workspaces.output.path)/source
+        cd $(workspaces.output.path)/source
+        git checkout $(params.revision)
+        echo "Clone complete"
+EOF
+
+# Task 2: install dependencies
+cat > build-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-app
+spec:
+  description: Install application dependencies
+  workspaces:
+    - name: source
+      description: Workspace containing the cloned source code
+  steps:
+    - name: build
+      image: node:18-alpine
+      workingDir: $(workspaces.source.path)/source
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "Installing dependencies..."
+        npm install
+        echo "Build completed successfully"
+EOF
+
+# Task 3: run tests
+cat > test-task.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-app
+spec:
+  description: Run the application test suite
+  workspaces:
+    - name: source
+      description: Workspace containing the cloned source code
+  steps:
+    - name: test
+      image: node:18-alpine
+      workingDir: $(workspaces.source.path)/source
+      script: |
+        #!/bin/sh
+        set -eu
+        echo "Running tests..."
+        npm test
+        echo "Tests completed successfully"
+EOF
+
+kubectl apply -f git-clone-task.yaml
+kubectl apply -f build-task.yaml
+kubectl apply -f test-task.yaml
+
+kubectl get tasks
+Deliverable: kubectl get tasks lists git-clone, build-app, and test-app.
+
+Subtask 2.3: Create the Pipeline and Supporting Workspace
+cd ~/tekton-resources
+
+# Persistent volume claim used as the shared workspace across pipeline tasks
+cat > pipeline-pvc.yaml << 'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: pipeline-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+kubectl apply -f pipeline-pvc.yaml
+
+# Pipeline: clone -> build -> test
+cat > demo-pipeline.yaml << 'EOF'
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: demo-pipeline
+spec:
+  description: CI pipeline for the demo application
+  params:
+    - name: repo-url
+      type: string
+      description: Git repository URL
+    - name: revision
+      type: string
+      default: "main"
+  workspaces:
+    - name: shared-data
+      description: Shared workspace for pipeline tasks
+  tasks:
+    - name: fetch-source
+      taskRef:
+        name: git-clone
+      params:
+        - name: url
+          value: $(params.repo-url)
+        - name: revision
+          value: $(params.revision)
+      workspaces:
+        - name: output
+          workspace: shared-data
+    - name: build-app
+      taskRef:
+        name: build-app
+      runAfter:
+        - fetch-source
+      workspaces:
+        - name: source
+          workspace: shared-data
+    - name: test-app
+      taskRef:
+        name: test-app
+      runAfter:
+        - build-app
+      workspaces:
+        - name: source
+          workspace: shared-data
+EOF
+
+kubectl apply -f demo-pipeline.yaml
+kubectl get pipelines
+Subtask 2.4: Run the Pipeline Manually
+Before wiring up webhooks, confirm the pipeline itself works using the repository's internal Docker network address, since GitLab and the Kind cluster are both Docker containers on the host.
+
+cd ~/tekton-resources
+
+# Find the host gateway address reachable from inside the Kind cluster's pods.
+# On Linux, containers can reach host-published ports via the docker bridge IP.
+HOST_IP=$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')
+echo "Host gateway IP: $HOST_IP"
+
+cat > manual-pipeline-run.yaml << EOF
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: manual-demo-pipeline-run
+spec:
+  pipelineRef:
+    name: demo-pipeline
+  params:
+    - name: repo-url
+      value: "http://${HOST_IP}:8929/root/tekton-demo-app.git"
+    - name: revision
+      value: "main"
+  workspaces:
+    - name: shared-data
+      persistentVolumeClaim:
+        claimName: pipeline-workspace-pvc
+EOF
+
+kubectl apply -f manual-pipeline-run.yaml
+
+# Wait for completion and check the result
+kubectl wait --for=condition=Succeeded pipelinerun/manual-demo-pipeline-run --timeout=180s
+
+kubectl get pipelinerun manual-demo-pipeline-run
+Deliverable: kubectl get pipelinerun manual-demo-pipeline-run shows SUCCEEDED: True. If it fails, inspect logs with kubectl logs -l tekton.dev/pipelineRun=manual-demo-pipeline-run --all-containers.
+
+Task 3: Wire Up GitLab Webhook Triggers
+Subtask 3.1: Create Trigger Template, Binding, and Event Listener
+cd ~/tekton-resources
+
+# Service account and RBAC allowing the EventListener to create PipelineRuns
+cat > trigger-sa.yaml << 'EOF'
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: tekton-triggers-sa
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: tekton-triggers-role
+rules:
+  - apiGroups: ["triggers.tekton.dev"]
+    resources: ["eventlisteners", "triggerbindings", "triggertemplates", "clustertriggerbindings"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["tekton.dev"]
+    resources: ["pipelineruns", "taskruns"]
+    verbs: ["create", "get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["configmaps", "secrets"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: tekton-triggers-binding
+subjects:
+  - kind: ServiceAccount
+    name: tekton-triggers-sa
+    namespace: default
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: tekton-triggers-role
+EOF
+
+# Trigger template: defines the PipelineRun to create on each event
+cat > trigger-template.yaml << 'EOF'
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerTemplate
+metadata:
+  name: demo-trigger-template
+spec:
+  params:
+    - name: git-repo-url
+      description: Repository URL from the webhook payload
+    - name: git-revision
+      description: Commit SHA from the webhook payload
+      default: main
+  resourcetemplates:
+    - apiVersion: tekton.dev/v1beta1
+      kind: PipelineRun
+      metadata:
+        generateName: demo-pipeline-run-
+      spec:
+        pipelineRef:
+          name: demo-pipeline
+        params:
+          - name: repo-url
+            value: $(tt.params.git-repo-url)
+          - name: revision
+            value: $(tt.params.git-revision)
+        workspaces:
+          - name: shared-data
+            persistentVolumeClaim:
+              claimName: pipeline-workspace-pvc
+EOF
+
+# Trigger binding: extracts fields from the GitLab push webhook JSON body
+cat > gitlab-trigger-binding.yaml << 'EOF'
+apiVersion: triggers.tekton.dev/v1beta1
+kind: TriggerBinding
+metadata:
+  name: gitlab-trigger-binding
+spec:
+  params:
+    - name: git-repo-url
+      value: $(body.project.git_http_url)
+    - name: git-revision
+      value: $(body.checkout_sha)
+EOF
+
+# Event listener: receives the webhook and fires the trigger
+cat > event-listener.yaml << 'EOF'
+apiVersion: triggers.tekton.dev/v1beta1
+kind: EventListener
+metadata:
+  name: gitlab-event-listener
+spec:
+  serviceAccountName: tekton-triggers-sa
+  triggers:
+    - name: gitlab-push-trigger
+      bindings:
+        - ref: gitlab-trigger-binding
+      template:
+        ref: demo-trigger-template
+EOF
+
+kubectl apply -f trigger-sa.yaml
+kubectl apply -f trigger-template.yaml
+kubectl apply -f gitlab-trigger-binding.yaml
+kubectl apply -f event-listener.yaml
+
+kubectl get eventlisteners
+Deliverable: kubectl get eventlisteners shows gitlab-event-listener with AVAILABLE: True. Applying the EventListener automatically creates a Deployment and a ClusterIP Service named el-gitlab-event-listener.
+
+Subtask 3.2: Expose the Event Listener with a NodePort Service
+cd ~/tekton-resources
+
+cat > event-listener-service.yaml << 'EOF'
+apiVersion: v1
+kind: Service
+metadata:
+  name: el-gitlab-event-listener-nodeport
+spec:
+  type: NodePort
+  selector:
+    eventlistener: gitlab-event-listener
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+EOF
+
+kubectl apply -f event-listener-service.yaml
+
+# Confirm the service and backing pod are up
+kubectl get svc el-gitlab-event-listener-nodeport
+kubectl get pods -l eventlistener=gitlab-event-listener
+Since Kind runs the cluster nodes as Docker containers, nodePort: 30080 is reachable on the host at http://localhost:30080 because the kind-config.yaml used in Subtask 1.1 mapped container port 30080 to host port 30080.
+
+Deliverable: curl -s -o /dev/null -w "%{http_code}\n" -X POST http://localhost:30080 returns 400 (the EventListener is reachable but rejects the empty request body), confirming the listener is live.
+
+Subtask 3.3: Configure the GitLab Webhook
+In the GitLab web UI:
+
+Navigate to the tekton-demo-app project.
+Go to Settings > Webhooks.
+Set URL to http://host.docker.internal:30080 if your Docker daemon supports host.docker.internal (Docker Desktop), or to http://<HOST_IP>:30080 using the gateway IP printed in Subtask 2.4 if running on native Linux Docker.
+Under Trigger, check Push events.
+Uncheck Enable SSL verification (this lab uses plain HTTP).
+Click Add webhook.
+Test it immediately using GitLab's Test > Push events button on the webhook row.
+
+Deliverable: GitLab reports "Hook executed successfully" (HTTP 200-range response) in the test result panel.
+
+Subtask 3.4: Trigger and Verify an End-to-End Run
+cd ~/tekton-demo-app
+
+cat >> app.js << 'EOF'
+
+app.get('/version', (req, res) => {
+  res.json({ version: '1.1.0', updated: true });
+});
+EOF
+
+git add .
+git commit -m "Add version endpoint for webhook testing"
+git push origin main
+
+# Give the webhook a few seconds to reach the EventListener and start a PipelineRun
+sleep 15
+
+# List pipeline runs, most recent last
+kubectl get pipelineruns --sort-by=.metadata.creationTimestamp
+
+# Identify and watch the newest run
+LATEST_RUN=$(kubectl get pipelineruns --sort-by=.metadata.creationTimestamp -o jsonpath='{.items[-1].metadata.name}')
+echo "Latest pipeline run: $LATEST_RUN"
+kubectl wait --for=condition=Succeeded "pipelinerun/${LATEST_RUN}" --timeout=180s
+kubectl get pipelinerun "$LATEST_RUN"
+Deliverable: a new PipelineRun with a generated name starting with demo-pipeline-run- appears automatically after the git push, and it reaches SUCCEEDED: True without any manual kubectl apply of a PipelineRun.
+
+Subtask 3.5: Troubleshooting Script
+cat > troubleshoot.sh << 'EOF'
+#!/bin/bash
+set -u
+
+echo "=== Tekton and GitLab Integration Troubleshooting ==="
+echo
+
+echo "1. Tekton core components:"
+kubectl get pods -n tekton-pipelines
+
+echo
+echo "2. Event Listener pod and logs (last 30 lines):"
+EL_POD=$(kubectl get pods -l eventlistener=gitlab-event-listener -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+if [ -n "$EL_POD" ]; then
+  echo "Event Listener pod: $EL_POD"
+  kubectl logs "$EL_POD" --tail=30
+else
+  echo "No Event Listener pod found. Check: kubectl get eventlisteners"
+fi
+
+echo
+echo "3. Recent PipelineRuns and their status:"
+kubectl get pipelineruns --sort-by=.metadata.creationTimestamp
+
+echo
+echo "4. Any failed PipelineRuns:"
+kubectl get pipelineruns -o json | \
+  jq -r '.items[] | select(.status.conditions[0].status=="False") | .metadata.name'
+
+echo
+echo "5. Event Listener services and NodePort mapping:"
+kubectl get svc -l eventlistener=gitlab-event-listener
+kubectl get svc el-gitlab-event-listener-nodeport
+
+echo
+echo "6. Recent non-normal cluster events:"
+kubectl get events --sort-by=.metadata.creationTimestamp --field-selector type!=Normal | tail -10
+
+echo
+echo "Troubleshooting scan complete."
+EOF
+
+chmod +x troubleshoot.sh
+./troubleshoot.sh
+Deliverable: the script runs to completion and prints a "Troubleshooting scan complete." line. If jq is not installed, run sudo apt install -y jq first.
+
+Expected Outcomes
+A running Kind cluster with Tekton Pipelines, Tekton Triggers, and the Tekton Dashboard installed
+A GitLab CE instance hosting a sample Node.js project with a working Dockerfile
+A Tekton Pipeline that clones, builds, and tests the project, verified by both a manual PipelineRun and a webhook-triggered PipelineRun that both reach SUCCEEDED: True
+Troubleshooting
+Symptom: The GitLab webhook test shows a connection error or timeout. Diagnostic hint: Confirm the NodePort service is reachable from the GitLab container's network namespace, not just from the host shell; run docker exec gitlab curl -v http://<HOST_IP>:30080 and check whether host.docker.internal resolves inside that container.
+Symptom: A PipelineRun stays in Unknown or Running status indefinitely. Diagnostic hint: Run kubectl describe pipelinerun <name> and check the step pod's container statuses with kubectl get pods -l tekton.dev/pipelineRun=<name> â a common cause is the PVC failing to bind or a task image pull taking longer than expected.
+Conclusion
+In this lab you built a complete, self-contained CI pipeline by installing Tekton Pipelines and Tekton Triggers on a local Kind cluster, standing up a GitLab CE instance, and connecting the two with a webhook-driven EventListener. You learned how Tekton Tasks compose into a Pipeline through shared workspaces, how a TriggerBinding extracts fields from a GitLab push payload to parameterize a TriggerTemplate, and how a NodePort service exposes an in-cluster EventListener to an external webhook source. Along the way you practiced verifying each layer independently â running the pipeline manually before trusting the webhook path, and using a troubleshooting script to inspect EventListener logs, PipelineRun status, and cluster events when something does not fire as expected. From here, natural extensions include pushing built images to a persistent container registry instead of simulating the build step, adding branch-based CEL filters to route main and feature branches to different pipelines with distinct deployment targets, and inserting a security scanning task (such as a container image vulnerability scan) before the deploy stage to practice shifting security checks earlier in the pipeline.
