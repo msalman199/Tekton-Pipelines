@@ -1,0 +1,23 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: java-ci-pipeline
+spec:
+  description: Generate and build a Java Maven project
+  workspaces:
+    - name: shared-workspace
+  tasks:
+    - name: generate-source
+      taskRef:
+        name: generate-project
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+    - name: build-source
+      taskRef:
+        name: maven-build
+      runAfter:
+        - generate-source
+      workspaces:
+        - name: source
+          workspace: shared-workspace

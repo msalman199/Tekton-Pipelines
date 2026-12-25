@@ -1,0 +1,43 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: generate-project
+spec:
+  description: Generate a minimal Maven Java project into the shared workspace
+  workspaces:
+    - name: source
+      description: Workspace where the project files will be written
+  steps:
+    - name: write-files
+      image: alpine:3.18
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        mkdir -p src/main/java/com/example
+        cat << 'POMEOF' > pom.xml
+        <?xml version="1.0" encoding="UTF-8"?>
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>com.example</groupId>
+          <artifactId>demo</artifactId>
+          <version>1.0.0</version>
+          <packaging>jar</packaging>
+          <properties>
+            <maven.compiler.source>11</maven.compiler.source>
+            <maven.compiler.target>11</maven.compiler.target>
+            <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+          </properties>
+        </project>
+        POMEOF
+        cat << 'JAVAEOF' > src/main/java/com/example/App.java
+        package com.example;
+
+        public class App {
+            public static void main(String[] args) {
+                System.out.println("Hello from Tekton CI/CD Pipeline!");
+            }
+        }
+        JAVAEOF
+        echo "Project files written:"
+        find . -type f

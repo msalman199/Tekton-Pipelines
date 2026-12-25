@@ -1,0 +1,270 @@
+Lab: Implementing a CI/CD Pipeline in Tekton for a Java Project
+Objectives
+By the end of this lab, you will be able to:
+
+Install Tekton Pipelines on a local Kubernetes cluster (kind)
+Define a Tekton Task that builds a Java Maven project
+Chain two Tasks together in a Tekton Pipeline using a shared workspace
+Run a PipelineRun and verify a successful Maven build from Tekton logs
+Prerequisites
+Basic Linux command line skills
+Basic familiarity with Git and Maven concepts
+Basic familiarity with Kubernetes objects (Pod, PersistentVolumeClaim)
+Required tools and exact install commands (run on a Linux machine with sudo access):
+
+# Docker (required by kind)
+curl -fsSL https://get.docker.com | sudo sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Tekton CLI (tkn)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz tkn
+sudo install tkn /usr/local/bin/
+
+# Verify all tools
+docker --version
+kubectl version --client
+kind version
+tkn version
+This lab deliberately keeps the source code embedded directly in the Tekton Task definition (instead of cloning it from a Git server). This avoids any need to expose a Git daemon or configure cross-container networking between Docker and kind, which is out of scope for this basic lab and is not required to learn the core Tekton concepts.
+
+Task 1: Set Up Kubernetes and Install Tekton
+Step 1.1: Create a kind Cluster
+cat << 'EOF' > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+EOF
+
+kind create cluster --config=kind-config.yaml --name=tekton-lab
+
+# Verify the cluster is running
+kubectl cluster-info
+kubectl get nodes
+Expected result: kubectl get nodes shows one node named tekton-lab-control-plane with STATUS = Ready.
+
+Step 1.2: Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for all Tekton components to become ready
+kubectl wait --for=condition=Ready pod --all -n tekton-pipelines --timeout=300s
+
+# Verify installation
+kubectl get pods -n tekton-pipelines
+Expected result: all pods in the tekton-pipelines namespace show STATUS = Running and READY = 1/1.
+
+Step 1.3: Verify tkn CLI Connectivity
+tkn version
+tkn task list
+tkn pipeline list
+Expected result: tkn version prints the Client and Pipeline versions without errors. tkn task list and tkn pipeline list report "No Tasks found." and "No Pipelines found." since none have been created yet â�� this confirms tkn can reach the cluster.
+
+Deliverable for Task 1: A running kind cluster named tekton-lab with Tekton Pipelines installed and all pods in tekton-pipelines in the Running state, confirmed by the outputs above.
+
+Task 2: Build a Java Maven Project with a Tekton Pipeline
+To keep this lab self-contained and avoid Git server networking issues, the Task below writes a minimal Maven project directly into the workspace using a cat heredoc, then builds it with the official Maven image. This still demonstrates the full Tekton workflow (Task, workspace, Pipeline, PipelineRun) that you would use with a real cloned repository.
+
+Step 2.1: Create a PersistentVolumeClaim for the Shared Workspace
+mkdir -p ~/tekton-java-lab
+cd ~/tekton-java-lab
+
+cat << 'EOF' > pvc.yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: maven-workspace-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+kubectl apply -f pvc.yaml
+
+# Verify the PVC is created (it may show Pending until first used by a pod)
+kubectl get pvc maven-workspace-pvc
+Expected result: kubectl get pvc maven-workspace-pvc lists the claim with STATUS = Pending (kind's default storage class binds it on first pod use, which happens automatically in the next step).
+
+Step 2.2: Create the "generate-project" Task
+This Task writes a minimal Maven project (pom.xml and one Java class) into the shared workspace.
+
+cat << 'EOF' > generate-project-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: generate-project
+spec:
+  description: Generate a minimal Maven Java project into the shared workspace
+  workspaces:
+    - name: source
+      description: Workspace where the project files will be written
+  steps:
+    - name: write-files
+      image: alpine:3.18
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/sh
+        set -e
+        mkdir -p src/main/java/com/example
+        cat << 'POMEOF' > pom.xml
+        <?xml version="1.0" encoding="UTF-8"?>
+        <project xmlns="http://maven.apache.org/POM/4.0.0">
+          <modelVersion>4.0.0</modelVersion>
+          <groupId>com.example</groupId>
+          <artifactId>demo</artifactId>
+          <version>1.0.0</version>
+          <packaging>jar</packaging>
+          <properties>
+            <maven.compiler.source>11</maven.compiler.source>
+            <maven.compiler.target>11</maven.compiler.target>
+            <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+          </properties>
+        </project>
+        POMEOF
+        cat << 'JAVAEOF' > src/main/java/com/example/App.java
+        package com.example;
+
+        public class App {
+            public static void main(String[] args) {
+                System.out.println("Hello from Tekton CI/CD Pipeline!");
+            }
+        }
+        JAVAEOF
+        echo "Project files written:"
+        find . -type f
+EOF
+
+kubectl apply -f generate-project-task.yaml
+
+# Verify the Task was created
+tkn task list
+Expected result: tkn task list shows a task named generate-project.
+
+Step 2.3: Create the "maven-build" Task
+cat << 'EOF' > maven-build-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: maven-build
+spec:
+  description: Compile and package the Java project with Maven
+  workspaces:
+    - name: source
+      description: Workspace containing the source code
+  steps:
+    - name: build
+      image: maven:3.8.6-openjdk-11
+      workingDir: $(workspaces.source.path)
+      script: |
+        #!/bin/bash
+        set -e
+        echo "Compiling project..."
+        mvn -B clean compile
+        echo "Packaging project..."
+        mvn -B package -DskipTests
+        echo "Build completed successfully"
+        ls -la target/
+EOF
+
+kubectl apply -f maven-build-task.yaml
+
+# Verify the Task was created
+tkn task list
+Expected result: tkn task list now shows both generate-project and maven-build.
+
+Deliverable for Step 2.2-2.3: Two Tekton Tasks (generate-project and maven-build) applied to the cluster, confirmed by tkn task list.
+
+Step 2.4: Create the Pipeline
+cat << 'EOF' > java-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: java-ci-pipeline
+spec:
+  description: Generate and build a Java Maven project
+  workspaces:
+    - name: shared-workspace
+  tasks:
+    - name: generate-source
+      taskRef:
+        name: generate-project
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+    - name: build-source
+      taskRef:
+        name: maven-build
+      runAfter:
+        - generate-source
+      workspaces:
+        - name: source
+          workspace: shared-workspace
+EOF
+
+kubectl apply -f java-pipeline.yaml
+
+# Verify the Pipeline was created
+tkn pipeline list
+Expected result: tkn pipeline list shows java-ci-pipeline.
+
+Step 2.5: Run the Pipeline and Verify the Build
+cat << 'EOF' > pipeline-run.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: java-ci-pipeline-run-1
+spec:
+  pipelineRef:
+    name: java-ci-pipeline
+  workspaces:
+    - name: shared-workspace
+      persistentVolumeClaim:
+        claimName: maven-workspace-pvc
+EOF
+
+kubectl apply -f pipeline-run.yaml
+
+# Wait for the pipeline run to finish, then check its status
+kubectl wait --for=condition=Succeeded pipelinerun/java-ci-pipeline-run-1 --timeout=300s
+
+# View the status
+tkn pipelinerun describe java-ci-pipeline-run-1
+
+# View the full build logs
+tkn pipelinerun logs java-ci-pipeline-run-1
+Expected result: kubectl wait returns pipelinerun.tekton.dev/java-ci-pipeline-run-1 condition met. In the logs, the build-source task output ends with BUILD SUCCESS from Maven, followed by a listing of target/demo-1.0.0.jar.
+
+Deliverable for Task 2: A successful PipelineRun named java-ci-pipeline-run-1 with status Succeeded, and log output showing Maven's BUILD SUCCESS message for the packaged JAR.
+
+Expected Outcomes
+A working local Kubernetes cluster with Tekton Pipelines installed and healthy
+Two functioning Tekton Tasks and one Pipeline that generate and build a Java Maven project end to end
+A successfully completed PipelineRun with logs confirming BUILD SUCCESS
+Troubleshooting
+Issue 1: pod didn't trigger scale-up or PipelineRun stays Pending with PVC unbound. Error message: waiting for pod ... to be scheduled or persistentvolumeclaim "maven-workspace-pvc" is being deleted / not bound. Fix: kind's default standard storage class binds PVCs only when a pod requests them; this is expected briefly. If it persists past 60 seconds, confirm the storage class exists:
+
+kubectl get storageclass
+Issue 2: tkn: command not found after installation. Error message: bash: tkn: command not found. Fix: re-run the install step and confirm the binary is on your PATH:
+
+sudo install tkn /usr/local/bin/
+which tkn
+Issue 3: PipelineRun fails at the build-source step with a Maven error such as Could not resolve dependencies. Error message: Non-resolvable parent POM or connection timeout errors from Maven. Fix: the maven-build Task requires outbound internet access from the kind node to download Maven Central artifacts. Confirm the kind container can reach the internet, then re-run the PipelineRun:
+
+docker exec tekton-lab-control-plane ping -c 2 repo.maven.apache.org
+kubectl delete pipelinerun java-ci-pipeline-run-1
+kubectl apply -f pipeline-run.yaml
+Conclusion
+In this lab, you installed Tekton Pipelines on a local kind Kubernetes cluster and built a complete, working CI pipeline for a Java Maven project using two chained Tasks connected through a shared PersistentVolumeClaim-backed workspace. You verified success end to end by inspecting the PipelineRun status and reading the Maven BUILD SUCCESS output directly from Tekton's logs. You now understand the core Tekton building blocks â�� Tasks, Pipelines, workspaces, and PipelineRuns â�� and can extend this same pattern to real Git-based source checkouts, container image builds, and Kubernetes deployments in more advanced pipelines.
