@@ -1,0 +1,20 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: load-balanced-task
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: work-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running load-balanced task"
+      echo "Node: $(hostname)"
+      echo "Agent group: $(cat /etc/hostname)"
+      echo "Processing workload..."
+      sleep 15
+      echo "Workload completed"
+  workspaces:
+  - name: source
+    description: The workspace for source code

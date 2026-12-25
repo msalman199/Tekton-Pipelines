@@ -1,0 +1,23 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority-pipeline
+value: 1000
+globalDefault: false
+description: "High priority class for critical pipelines"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: medium-priority-pipeline
+value: 500
+globalDefault: false
+description: "Medium priority class for regular pipelines"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: low-priority-pipeline
+value: 100
+globalDefault: true
+description: "Low priority class for background pipelines"

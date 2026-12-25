@@ -1,0 +1,19 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-task-agent-1
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: build-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running build task on agent-1"
+      echo "Node: $(hostname)"
+      echo "Starting build process..."
+      sleep 30
+      echo "Build completed on agent-1"
+  workspaces:
+  - name: source
+    description: The workspace for source code

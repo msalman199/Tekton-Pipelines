@@ -1,0 +1,13 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: multi-agent-run-1
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: multi-agent-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc

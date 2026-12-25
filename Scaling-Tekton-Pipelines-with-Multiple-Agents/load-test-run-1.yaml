@@ -1,0 +1,13 @@
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: load-test-run-1
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: resource-aware-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc

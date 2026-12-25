@@ -1,0 +1,19 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-task-agent-3
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: deploy-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running deploy task on agent-3"
+      echo "Node: $(hostname)"
+      echo "Starting deployment process..."
+      sleep 20
+      echo "Deployment completed on agent-3"
+  workspaces:
+  - name: source
+    description: The workspace for source code

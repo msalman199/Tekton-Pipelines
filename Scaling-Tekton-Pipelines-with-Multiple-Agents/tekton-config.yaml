@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-defaults
+  namespace: tekton-pipelines
+data:
+  default-timeout-minutes: "60"
+  default-service-account: "default"
+  default-managed-by-label-value: "tekton-pipelines"
+  default-pod-template: |
+    nodeSelector:
+      kubernetes.io/os: linux
+  default-affinity-assistant-pod-template: |
+    nodeSelector:
+      kubernetes.io/os: linux
+  default-cloud-events-sink: ""
+  default-task-run-workspace-binding: ""
+  default-max-matrix-combinations-count: "256"
+  default-forbidden-env: ""

@@ -1,0 +1,46 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: parallel-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: parallel-build-1
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: parallel-build-2
+    taskRef:
+      name: test-task-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: parallel-build-3
+    taskRef:
+      name: deploy-task-agent-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"
+  - name: final-task
+    taskRef:
+      name: build-task-agent-1
+    runAfter:
+    - parallel-build-1
+    - parallel-build-2
+    - parallel-build-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace

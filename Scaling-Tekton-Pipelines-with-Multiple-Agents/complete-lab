@@ -1,0 +1,965 @@
+Lab 17: Scaling Tekton Pipelines with Multiple Agents
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a Kubernetes cluster
+Set up multiple Tekton agents to distribute pipeline workloads
+Configure pipeline tasks to run across multiple agents
+Implement resource allocation and node affinity for optimal task distribution
+Monitor pipeline performance and scaling metrics
+Test pipeline scaling under different workload scenarios
+Troubleshoot common scaling issues in multi-agent Tekton deployments
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML configuration files
+Basic knowledge of CI/CD pipeline concepts
+Understanding of containerization and Docker
+Experience with command-line interface operations
+Basic knowledge of Tekton Pipelines fundamentals
+Lab Environment Setup
+Note: Al Nafi provides Linux-based cloud machines for this lab. Simply click "Start Lab" to access your dedicated Linux machine. The provided machine is bare metal with no pre-installed tools, so you will install all required components during the lab.
+
+Task 1: Environment Preparation and Tool Installation
+Subtask 1.1: Install Required Dependencies
+First, update your system and install essential tools:
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install curl, wget, and other utilities
+sudo apt install -y curl wget git vim unzip software-properties-common
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Verify Docker installation
+docker --version
+Subtask 1.2: Install kubectl
+Install the Kubernetes command-line tool:
+
+# Download kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+
+# Make kubectl executable and move to PATH
+chmod +x kubectl
+sudo mv kubectl /usr/local/bin/
+
+# Verify kubectl installation
+kubectl version --client
+Subtask 1.3: Install and Configure Kind (Kubernetes in Docker)
+Set up a local Kubernetes cluster using Kind:
+
+# Download and install Kind
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Create a multi-node cluster configuration
+cat << EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+- role: worker
+  labels:
+    agent-group: "agent-1"
+- role: worker
+  labels:
+    agent-group: "agent-2"
+- role: worker
+  labels:
+    agent-group: "agent-3"
+EOF
+
+# Create the cluster
+kind create cluster --config kind-config.yaml --name tekton-scaling
+
+# Verify cluster is running
+kubectl cluster-info
+kubectl get nodes
+Subtask 1.4: Install Tekton Pipelines
+Install Tekton Pipelines on your Kubernetes cluster:
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pod --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Subtask 1.5: Install Tekton CLI
+Install the Tekton command-line interface:
+
+# Download Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+
+# Extract and install
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo mv tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Task 2: Configure Tekton for Multiple Agents
+Subtask 2.1: Create Namespace and Service Account
+Set up a dedicated namespace for your pipeline experiments:
+
+# Create namespace
+kubectl create namespace tekton-scaling-lab
+
+# Create service account with necessary permissions
+cat << EOF > service-account.yaml
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: pipeline-runner
+  namespace: tekton-scaling-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: pipeline-runner-role
+rules:
+- apiGroups: [""]
+  resources: ["pods", "services", "configmaps", "secrets"]
+  verbs: ["get", "list", "create", "update", "delete"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["get", "list", "create", "update", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: pipeline-runner-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: pipeline-runner-role
+subjects:
+- kind: ServiceAccount
+  name: pipeline-runner
+  namespace: tekton-scaling-lab
+EOF
+
+kubectl apply -f service-account.yaml
+Subtask 2.2: Configure Node Affinity for Agent Groups
+Create tasks that can be distributed across different agent groups:
+
+# Create a task that runs on agent-1
+cat << EOF > task-agent-1.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: build-task-agent-1
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: build-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running build task on agent-1"
+      echo "Node: \$(hostname)"
+      echo "Starting build process..."
+      sleep 30
+      echo "Build completed on agent-1"
+  workspaces:
+  - name: source
+    description: The workspace for source code
+EOF
+
+kubectl apply -f task-agent-1.yaml
+# Create a task that runs on agent-2
+cat << EOF > task-agent-2.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-task-agent-2
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: test-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running test task on agent-2"
+      echo "Node: \$(hostname)"
+      echo "Starting test process..."
+      sleep 25
+      echo "Tests completed on agent-2"
+  workspaces:
+  - name: source
+    description: The workspace for source code
+EOF
+
+kubectl apply -f task-agent-2.yaml
+# Create a task that runs on agent-3
+cat << EOF > task-agent-3.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: deploy-task-agent-3
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: deploy-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running deploy task on agent-3"
+      echo "Node: \$(hostname)"
+      echo "Starting deployment process..."
+      sleep 20
+      echo "Deployment completed on agent-3"
+  workspaces:
+  - name: source
+    description: The workspace for source code
+EOF
+
+kubectl apply -f task-agent-3.yaml
+Subtask 2.3: Create Pipeline with Node Affinity
+Create a pipeline that distributes tasks across different agents:
+
+cat << EOF > multi-agent-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: multi-agent-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: build-on-agent-1
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: test-on-agent-2
+    taskRef:
+      name: test-task-agent-2
+    runAfter:
+    - build-on-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: deploy-on-agent-3
+    taskRef:
+      name: deploy-task-agent-3
+    runAfter:
+    - test-on-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"
+EOF
+
+kubectl apply -f multi-agent-pipeline.yaml
+Subtask 2.4: Create Persistent Volume for Shared Workspace
+Set up shared storage for pipeline workspaces:
+
+cat << EOF > shared-storage.yaml
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: shared-pv
+spec:
+  capacity:
+    storage: 1Gi
+  accessModes:
+  - ReadWriteMany
+  hostPath:
+    path: /tmp/tekton-shared
+  persistentVolumeReclaimPolicy: Retain
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-pvc
+  namespace: tekton-scaling-lab
+spec:
+  accessModes:
+  - ReadWriteMany
+  resources:
+    requests:
+      storage: 1Gi
+EOF
+
+kubectl apply -f shared-storage.yaml
+Task 3: Distribute Tasks Across Agents
+Subtask 3.1: Create Parallel Pipeline Tasks
+Create a pipeline that runs multiple tasks in parallel across different agents:
+
+cat << EOF > parallel-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: parallel-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: parallel-build-1
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: parallel-build-2
+    taskRef:
+      name: test-task-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: parallel-build-3
+    taskRef:
+      name: deploy-task-agent-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"
+  - name: final-task
+    taskRef:
+      name: build-task-agent-1
+    runAfter:
+    - parallel-build-1
+    - parallel-build-2
+    - parallel-build-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+EOF
+
+kubectl apply -f parallel-pipeline.yaml
+Subtask 3.2: Create Load Balancing Task
+Create a task that can run on any available agent:
+
+cat << EOF > load-balanced-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: load-balanced-task
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: work-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running load-balanced task"
+      echo "Node: \$(hostname)"
+      echo "Agent group: \$(cat /etc/hostname)"
+      echo "Processing workload..."
+      sleep 15
+      echo "Workload completed"
+  workspaces:
+  - name: source
+    description: The workspace for source code
+EOF
+
+kubectl apply -f load-balanced-task.yaml
+Subtask 3.3: Create Resource-Aware Pipeline
+Create a pipeline that considers resource requirements:
+
+cat << EOF > resource-aware-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: resource-aware-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: cpu-intensive-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
+  - name: memory-intensive-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "256Mi"
+        limits:
+          cpu: "200m"
+          memory: "512Mi"
+  - name: balanced-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "300m"
+          memory: "256Mi"
+EOF
+
+kubectl apply -f resource-aware-pipeline.yaml
+Task 4: Test Scaling and Monitor Performance
+Subtask 4.1: Run Single Pipeline Test
+Execute the multi-agent pipeline and monitor its execution:
+
+# Create and run a pipeline run
+cat << EOF > pipeline-run-1.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: multi-agent-run-1
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: multi-agent-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc
+EOF
+
+kubectl apply -f pipeline-run-1.yaml
+
+# Monitor the pipeline run
+tkn pipelinerun logs multi-agent-run-1 -n tekton-scaling-lab -f
+Subtask 4.2: Monitor Resource Usage
+Set up monitoring to track resource usage across agents:
+
+# Create a monitoring script
+cat << 'EOF' > monitor-resources.sh
+#!/bin/bash
+
+echo "=== Node Resource Usage ==="
+kubectl top nodes
+
+echo -e "\n=== Pod Distribution Across Nodes ==="
+kubectl get pods -n tekton-scaling-lab -o wide
+
+echo -e "\n=== Pipeline Run Status ==="
+kubectl get pipelineruns -n tekton-scaling-lab
+
+echo -e "\n=== Task Run Status ==="
+kubectl get taskruns -n tekton-scaling-lab
+
+echo -e "\n=== Detailed Pod Resource Usage ==="
+kubectl top pods -n tekton-scaling-lab
+EOF
+
+chmod +x monitor-resources.sh
+
+# Install metrics server for resource monitoring
+kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+
+# Wait for metrics server to be ready
+kubectl wait --for=condition=Ready pod -l k8s-app=metrics-server -n kube-system --timeout=300s
+
+# Run monitoring (wait a few minutes after pipeline starts)
+sleep 60
+./monitor-resources.sh
+Subtask 4.3: Run Parallel Pipeline Test
+Test the parallel pipeline to see multiple agents working simultaneously:
+
+# Create and run parallel pipeline
+cat << EOF > parallel-pipeline-run.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: parallel-run-1
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: parallel-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc
+EOF
+
+kubectl apply -f parallel-pipeline-run.yaml
+
+# Monitor parallel execution
+echo "Monitoring parallel pipeline execution..."
+tkn pipelinerun logs parallel-run-1 -n tekton-scaling-lab -f &
+
+# Monitor resource usage during parallel execution
+sleep 30
+./monitor-resources.sh
+Subtask 4.4: Load Testing with Multiple Pipeline Runs
+Create multiple pipeline runs to test scaling capabilities:
+
+# Create a script to generate multiple pipeline runs
+cat << 'EOF' > create-load-test.sh
+#!/bin/bash
+
+for i in {1..5}; do
+  cat << YAML > load-test-run-${i}.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: load-test-run-${i}
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: resource-aware-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc
+YAML
+
+  kubectl apply -f load-test-run-${i}.yaml
+  echo "Created pipeline run ${i}"
+  sleep 5
+done
+EOF
+
+chmod +x create-load-test.sh
+
+# Execute load test
+./create-load-test.sh
+
+# Monitor all pipeline runs
+echo "Monitoring all pipeline runs..."
+kubectl get pipelineruns -n tekton-scaling-lab -w &
+
+# Check resource usage during load test
+sleep 60
+./monitor-resources.sh
+Subtask 4.5: Performance Analysis
+Create a comprehensive performance analysis:
+
+# Create performance analysis script
+cat << 'EOF' > analyze-performance.sh
+#!/bin/bash
+
+echo "=== Pipeline Run Performance Analysis ==="
+echo "Pipeline Runs Summary:"
+kubectl get pipelineruns -n tekton-scaling-lab -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[0].reason,START:.status.startTime,COMPLETION:.status.completionTime
+
+echo -e "\n=== Task Distribution Analysis ==="
+echo "Task Runs by Node:"
+kubectl get taskruns -n tekton-scaling-lab -o custom-columns=NAME:.metadata.name,NODE:.status.podName --no-headers | while read name pod; do
+  if [ ! -z "$pod" ]; then
+    node=$(kubectl get pod $pod -n tekton-scaling-lab -o jsonpath='{.spec.nodeName}' 2>/dev/null)
+    echo "$name -> $node"
+  fi
+done
+
+echo -e "\n=== Resource Utilization Summary ==="
+kubectl top nodes
+
+echo -e "\n=== Agent Group Distribution ==="
+for group in agent-1 agent-2 agent-3; do
+  echo "Tasks on $group:"
+  kubectl get pods -n tekton-scaling-lab -o wide | grep $group | wc -l
+done
+
+echo -e "\n=== Pipeline Execution Times ==="
+kubectl get pipelineruns -n tekton-scaling-lab -o json | jq -r '.items[] | select(.status.completionTime != null) | "\(.metadata.name): \((.status.completionTime | fromdateiso8601) - (.status.startTime | fromdateiso8601)) seconds"'
+EOF
+
+chmod +x analyze-performance.sh
+
+# Wait for pipelines to complete and run analysis
+sleep 120
+./analyze-performance.sh
+Subtask 4.6: Create Scaling Dashboard
+Set up a simple dashboard to monitor scaling metrics:
+
+# Create a dashboard script
+cat << 'EOF' > scaling-dashboard.sh
+#!/bin/bash
+
+while true; do
+  clear
+  echo "=== Tekton Scaling Dashboard ==="
+  echo "Timestamp: $(date)"
+  echo
+  
+  echo "=== Active Pipeline Runs ==="
+  kubectl get pipelineruns -n tekton-scaling-lab --no-headers | wc -l
+  
+  echo -e "\n=== Active Task Runs ==="
+  kubectl get taskruns -n tekton-scaling-lab --no-headers | wc -l
+  
+  echo -e "\n=== Node Resource Usage ==="
+  kubectl top nodes 2>/dev/null || echo "Metrics not available yet"
+  
+  echo -e "\n=== Pod Distribution ==="
+  kubectl get pods -n tekton-scaling-lab -o wide --no-headers | awk '{print $7}' | sort | uniq -c
+  
+  echo -e "\n=== Pipeline Status Summary ==="
+  kubectl get pipelineruns -n tekton-scaling-lab -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.status.conditions[0].reason}{"\n"}{end}' 2>/dev/null
+  
+  echo -e "\nPress Ctrl+C to exit..."
+  sleep 10
+done
+EOF
+
+chmod +x scaling-dashboard.sh
+
+# Run dashboard in background (optional)
+echo "Dashboard script created. Run './scaling-dashboard.sh' to monitor in real-time."
+Task 5: Advanced Scaling Configuration
+Subtask 5.1: Configure Pipeline Concurrency Limits
+Set up concurrency limits to control resource usage:
+
+# Create a config map for Tekton configuration
+cat << EOF > tekton-config.yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: config-defaults
+  namespace: tekton-pipelines
+data:
+  default-timeout-minutes: "60"
+  default-service-account: "default"
+  default-managed-by-label-value: "tekton-pipelines"
+  default-pod-template: |
+    nodeSelector:
+      kubernetes.io/os: linux
+  default-affinity-assistant-pod-template: |
+    nodeSelector:
+      kubernetes.io/os: linux
+  default-cloud-events-sink: ""
+  default-task-run-workspace-binding: ""
+  default-max-matrix-combinations-count: "256"
+  default-forbidden-env: ""
+EOF
+
+kubectl apply -f tekton-config.yaml
+Subtask 5.2: Implement Pipeline Priority Classes
+Create priority classes for different types of pipelines:
+
+# Create priority classes
+cat << EOF > priority-classes.yaml
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: high-priority-pipeline
+value: 1000
+globalDefault: false
+description: "High priority class for critical pipelines"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: medium-priority-pipeline
+value: 500
+globalDefault: false
+description: "Medium priority class for regular pipelines"
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: low-priority-pipeline
+value: 100
+globalDefault: true
+description: "Low priority class for background pipelines"
+EOF
+
+kubectl apply -f priority-classes.yaml
+Subtask 5.3: Create Priority-Based Pipeline
+Create a pipeline that uses priority classes:
+
+cat << EOF > priority-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: priority-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: high-priority-task
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: high-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: medium-priority-task
+    taskRef:
+      name: test-task-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: medium-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: low-priority-task
+    taskRef:
+      name: deploy-task-agent-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: low-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-3"
+EOF
+
+kubectl apply -f priority-pipeline.yaml
+Subtask 5.4: Test Priority-Based Scaling
+Run priority-based pipelines and observe scheduling behavior:
+
+# Create multiple priority pipeline runs
+for priority in high medium low; do
+  cat << EOF > ${priority}-priority-run.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: ${priority}-priority-run
+  namespace: tekton-scaling-lab
+spec:
+  serviceAccountName: pipeline-runner
+  pipelineRef:
+    name: priority-pipeline
+  workspaces:
+  - name: shared-workspace
+    persistentVolumeClaim:
+      claimName: shared-pvc
+EOF
+
+  kubectl apply -f ${priority}-priority-run.yaml
+  echo "Created ${priority} priority pipeline run"
+done
+
+# Monitor priority-based execution
+kubectl get pods -n tekton-scaling-lab -o custom-columns=NAME:.metadata.name,PRIORITY:.spec.priorityClassName,NODE:.spec.nodeName,STATUS:.status.phase
+Task 6: Troubleshooting and Optimization
+Subtask 6.1: Common Issues and Solutions
+Create a troubleshooting guide and test common scenarios:
+
+# Create troubleshooting script
+cat << 'EOF' > troubleshoot-scaling.sh
+#!/bin/bash
+
+echo "=== Tekton Scaling Troubleshooting ==="
+
+echo "1. Checking Tekton Pipeline Controller Status..."
+kubectl get pods -n tekton-pipelines
+echo
+
+echo "2. Checking Node Labels and Availability..."
+kubectl get nodes --show-labels
+echo
+
+echo "3. Checking Failed Pipeline Runs..."
+kubectl get pipelineruns -n tekton-scaling-lab | grep -E "(Failed|Error)"
+echo
+
+echo "4. Checking Resource Constraints..."
+kubectl describe nodes | grep -A 5 "Allocated resources"
+echo
+
+echo "5. Checking Pending Pods..."
+kubectl get pods -n tekton-scaling-lab | grep Pending
+echo
+
+echo "6. Checking Events for Issues..."
+kubectl get events -n tekton-scaling-lab --sort-by='.lastTimestamp' | tail -10
+echo
+
+echo "7. Checking PVC Status..."
+kubectl get pvc -n tekton-scaling-lab
+echo
+
+echo "=== Troubleshooting Complete ==="
+EOF
+
+chmod +x troubleshoot-scaling.sh
+./troubleshoot-scaling.sh
+Subtask 6.2: Performance Optimization
+Implement performance optimizations:
+
+# Create optimized task with resource limits
+cat << EOF > optimized-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: optimized-task
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: optimized-step
+    image: alpine:latest
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "200m"
+        memory: "256Mi"
+    script: |
+      #!/bin/sh
+      echo "Running optimized task"
+      echo "CPU limit: 200m, Memory limit: 256Mi"
+      echo "Node: \$(hostname)"
+      
+      # Simulate CPU-bound work
+      echo "Performing CPU-intensive work..."
+      for i in \$(seq 1 1000); do
+        echo "Processing item \$i" > /dev/null
+      done
+      
+      echo "Optimized task completed"
+  workspaces:
+  - name: source
+    description: The workspace for source code
+EOF
+
+kubectl apply -f optimized-task.yaml
+Subtask 6.3: Create Cleanup Script
+Create a script to clean up resources:
+
+cat << 'EOF' > cleanup-lab.sh
+#!/bin/bash
+
+echo "Cleaning up Tekton Scaling Lab resources..."
+
+# Delete pipeline runs
+kubectl delete pipelineruns --all -n tekton-scaling-lab
+
+# Delete task runs
+kubectl delete taskruns --all -n tekton-scaling-lab
+
+# Wait for cleanup
+sleep 10
+
+# Delete custom resources
+kubectl delete -f multi-agent-pipeline.yaml
+kubectl delete -f parallel-pipeline.yaml
+kubectl delete -f resource-aware-pipeline.yaml
+kubectl delete -f priority-pipeline.yaml
+
+kubectl delete -f task-agent-1.yaml
+kubectl delete -f task-agent-2.yaml
+kubectl delete -f task-agent-3.yaml
+kubectl delete -f load-balanced-task.yaml
+kubectl delete -f optimized-task.yaml
+
+kubectl delete -f shared-storage.yaml
+kubectl delete -f service-account.yaml
+kubectl delete -f priority-classes.yaml
+
+# Delete namespace
+kubectl delete namespace tekton-scaling-lab
+
+echo "Cleanup completed!"
+EOF
+
+chmod +x cleanup-lab.sh
+Verification and Testing
+Final Verification Steps
+Run these commands to verify your lab completion:
+
+# Check all components are working
+echo "=== Final Lab Verification ==="
+
+echo "1. Tekton Installation:"
+kubectl get pods -n tekton-pipelines
+
+echo -e "\n2. Node Configuration:"
+kubectl get nodes -o custom-columns=NAME:.metadata.name,LABELS:.metadata.labels
+
+echo -e "\n3. Completed Pipeline Runs:"
+kubectl get pipelineruns -n tekton-scaling-lab
+
+echo -e "\n4. Task Distribution:"
+kubectl get taskruns -n tekton-scaling-lab -o custom-columns=NAME:.metadata.name,STATUS:.status.conditions[0].reason
+
+echo -e "\n5. Resource Usage:"
+kubectl top nodes 2>/dev/null || echo "Metrics server not ready"
+
+echo -e "\n=== Lab Verification Complete ==="
+Conclusion
+In this comprehensive lab, you have successfully:
+
+Accomplished Key Objectives:
+
+Set up a multi-node Kubernetes cluster with labeled worker nodes representing different Tekton agents
+Installed and configured Tekton Pipelines for distributed task execution
+Created multiple tasks and pipelines that leverage node affinity to distribute workloads across specific agents
+Implemented parallel pipeline execution to maximize resource utilization across multiple agents
+Configured resource-aware pipelines with CPU and memory constraints for optimal performance
+Set up priority-based scheduling to handle different types of workloads appropriately
+Monitored pipeline performance and resource usage across the distributed environment
+Tested scaling capabilities under various load conditions
+Implemented troubleshooting procedures for common scaling issues
+Technical Skills Developed:
+
+Multi-Agent Configuration: You learned how to configure Tekton to distribute tasks across multiple agents using node selectors and affinity rules
+Resource Management: You implemented resource requests and limits to ensure optimal resource allocation across agents
+Performance Monitoring: You set up comprehensive monitoring to track pipeline execution and resource usage
+Load Testing: You created and executed load tests to validate scaling capabilities
+Priority Scheduling: You implemented priority classes to manage workload scheduling effectively
+Real-World Applications: This lab simulates enterprise-level CI/CD scenarios where:
+
+Large development teams need distributed pipeline execution
+Different types of workloads require specific resource allocations
+High availability and performance are critical requirements
+Resource optimization is essential for cost management
+Why This Matters: Scaling Tekton Pipelines with multiple agents is crucial for organizations that need to:
+
+Handle high-volume CI/CD workloads efficiently
+Distribute computational load across multiple infrastructure resources
+Ensure pipeline reliability and performance at scale
+Optimize resource utilization and reduce operational costs
+Support multiple development teams with varying requirements
+The skills you've developed in this lab are directly applicable to production environments where scalable, distributed CI/CD systems are essential for modern software development workflows. You now have the knowledge to design, implement, and manage enterprise-grade Tekton pipeline scaling solutions.

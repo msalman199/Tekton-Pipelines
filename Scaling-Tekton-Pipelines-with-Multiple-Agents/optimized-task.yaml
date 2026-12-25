@@ -1,0 +1,32 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: optimized-task
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: optimized-step
+    image: alpine:latest
+    resources:
+      requests:
+        cpu: "100m"
+        memory: "128Mi"
+      limits:
+        cpu: "200m"
+        memory: "256Mi"
+    script: |
+      #!/bin/sh
+      echo "Running optimized task"
+      echo "CPU limit: 200m, Memory limit: 256Mi"
+      echo "Node: $(hostname)"
+      
+      # Simulate CPU-bound work
+      echo "Performing CPU-intensive work..."
+      for i in $(seq 1 1000); do
+        echo "Processing item $i" > /dev/null
+      done
+      
+      echo "Optimized task completed"
+  workspaces:
+  - name: source
+    description: The workspace for source code

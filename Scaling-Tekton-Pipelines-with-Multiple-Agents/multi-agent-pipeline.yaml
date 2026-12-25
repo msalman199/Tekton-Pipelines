@@ -1,0 +1,40 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: multi-agent-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: build-on-agent-1
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: test-on-agent-2
+    taskRef:
+      name: test-task-agent-2
+    runAfter:
+    - build-on-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: deploy-on-agent-3
+    taskRef:
+      name: deploy-task-agent-3
+    runAfter:
+    - test-on-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"

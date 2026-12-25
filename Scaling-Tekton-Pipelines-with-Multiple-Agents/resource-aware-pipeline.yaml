@@ -1,0 +1,57 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: resource-aware-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: cpu-intensive-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-1"
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "500m"
+          memory: "256Mi"
+  - name: memory-intensive-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-2"
+      resources:
+        requests:
+          cpu: "50m"
+          memory: "256Mi"
+        limits:
+          cpu: "200m"
+          memory: "512Mi"
+  - name: balanced-task
+    taskRef:
+      name: load-balanced-task
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      nodeSelector:
+        agent-group: "agent-3"
+      resources:
+        requests:
+          cpu: "100m"
+          memory: "128Mi"
+        limits:
+          cpu: "300m"
+          memory: "256Mi"

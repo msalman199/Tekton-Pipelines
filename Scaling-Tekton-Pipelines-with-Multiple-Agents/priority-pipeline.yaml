@@ -1,0 +1,39 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: priority-pipeline
+  namespace: tekton-scaling-lab
+spec:
+  workspaces:
+  - name: shared-workspace
+  tasks:
+  - name: high-priority-task
+    taskRef:
+      name: build-task-agent-1
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: high-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-1"
+  - name: medium-priority-task
+    taskRef:
+      name: test-task-agent-2
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: medium-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-2"
+  - name: low-priority-task
+    taskRef:
+      name: deploy-task-agent-3
+    workspaces:
+    - name: source
+      workspace: shared-workspace
+    podTemplate:
+      priorityClassName: low-priority-pipeline
+      nodeSelector:
+        agent-group: "agent-3"

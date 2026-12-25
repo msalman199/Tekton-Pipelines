@@ -1,0 +1,19 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: test-task-agent-2
+  namespace: tekton-scaling-lab
+spec:
+  steps:
+  - name: test-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Running test task on agent-2"
+      echo "Node: $(hostname)"
+      echo "Starting test process..."
+      sleep 25
+      echo "Tests completed on agent-2"
+  workspaces:
+  - name: source
+    description: The workspace for source code
