@@ -1,0 +1,624 @@
+Lab 16: Tekton with Slack Notifications
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Install and configure Tekton Pipelines on a single Linux machine
+Set up Slack webhook integration for pipeline notifications
+Create custom Tekton tasks that send notifications to Slack
+Configure notifications for pipeline success, failure, and other events
+Test and verify the complete Slack notification workflow
+Troubleshoot common issues with Tekton-Slack integration
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML configuration files
+Basic knowledge of CI/CD pipeline concepts
+Access to a Slack workspace where you can create webhooks
+Understanding of Linux command line operations
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required components during the lab exercises.
+
+Task 1: Environment Setup and Tool Installation
+Subtask 1.1: Install Docker and Kubernetes
+First, we need to install Docker and set up a local Kubernetes cluster using kind (Kubernetes in Docker).
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install Docker
+sudo apt install -y docker.io
+sudo systemctl start docker
+sudo systemctl enable docker
+sudo usermod -aG docker $USER
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# Install kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Logout and login again to apply Docker group changes
+newgrp docker
+Subtask 1.2: Create Kubernetes Cluster
+# Create a kind cluster configuration file
+cat << EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+  kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        node-labels: "ingress-ready=true"
+  extraPortMappings:
+  - containerPort: 80
+    hostPort: 80
+    protocol: TCP
+  - containerPort: 443
+    hostPort: 443
+    protocol: TCP
+EOF
+
+# Create the cluster
+kind create cluster --config=kind-config.yaml --name tekton-lab
+
+# Verify cluster is running
+kubectl cluster-info
+kubectl get nodes
+Subtask 1.3: Install Tekton Pipelines
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to be ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify Tekton installation
+kubectl get pods -n tekton-pipelines
+Subtask 1.4: Install Tekton CLI (tkn)
+# Download and install Tekton CLI
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz
+sudo install tkn /usr/local/bin/
+
+# Verify installation
+tkn version
+Task 2: Configure Slack Integration
+Subtask 2.1: Create Slack Webhook
+Before proceeding with this subtask, you need to create a Slack webhook in your Slack workspace:
+
+Go to https://api.slack.com/apps
+Click Create New App and choose From scratch
+Name your app (e.g., "Tekton Notifications") and select your workspace
+Go to Incoming Webhooks and activate them
+Click Add New Webhook to Workspace
+Choose the channel where you want notifications
+Copy the webhook URL (it looks like: https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXXXXXX)
+Subtask 2.2: Create Kubernetes Secret for Slack Webhook
+# Replace YOUR_SLACK_WEBHOOK_URL with your actual webhook URL
+export SLACK_WEBHOOK_URL="https://hooks.slack.com/services/YOUR/WEBHOOK/URL"
+
+# Create a secret to store the Slack webhook URL
+kubectl create secret generic slack-webhook \
+  --from-literal=url="$SLACK_WEBHOOK_URL" \
+  --dry-run=client -o yaml > slack-webhook-secret.yaml
+
+# Apply the secret
+kubectl apply -f slack-webhook-secret.yaml
+
+# Verify the secret was created
+kubectl get secrets slack-webhook
+Subtask 2.3: Create Slack Notification Task
+Create a reusable Tekton task for sending Slack notifications:
+
+cat << 'EOF' > slack-notification-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: slack-notification
+spec:
+  params:
+  - name: message
+    type: string
+    description: The message to send to Slack
+  - name: status
+    type: string
+    description: The status of the pipeline (success, failure, running)
+    default: "info"
+  - name: pipeline-name
+    type: string
+    description: Name of the pipeline
+    default: "unknown"
+  steps:
+  - name: send-notification
+    image: curlimages/curl:latest
+    env:
+    - name: SLACK_WEBHOOK_URL
+      valueFrom:
+        secretKeyRef:
+          name: slack-webhook
+          key: url
+    script: |
+      #!/bin/sh
+      
+      # Set color based on status
+      case "$(params.status)" in
+        "success")
+          COLOR="good"
+          EMOJI=":white_check_mark:"
+          ;;
+        "failure")
+          COLOR="danger"
+          EMOJI=":x:"
+          ;;
+        "running")
+          COLOR="warning"
+          EMOJI=":hourglass_flowing_sand:"
+          ;;
+        *)
+          COLOR="#439FE0"
+          EMOJI=":information_source:"
+          ;;
+      esac
+      
+      # Create JSON payload
+      PAYLOAD=$(cat <<JSON
+      {
+        "attachments": [
+          {
+            "color": "$COLOR",
+            "fields": [
+              {
+                "title": "Pipeline: $(params.pipeline-name)",
+                "value": "$EMOJI $(params.message)",
+                "short": false
+              },
+              {
+                "title": "Status",
+                "value": "$(params.status)",
+                "short": true
+              },
+              {
+                "title": "Timestamp",
+                "value": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                "short": true
+              }
+            ]
+          }
+        ]
+      }
+JSON
+      )
+      
+      # Send notification to Slack
+      curl -X POST -H 'Content-type: application/json' \
+        --data "$PAYLOAD" \
+        "$SLACK_WEBHOOK_URL"
+      
+      echo "Notification sent to Slack"
+EOF
+
+# Apply the task
+kubectl apply -f slack-notification-task.yaml
+
+# Verify the task was created
+tkn task list
+Task 3: Create Sample Pipeline with Notifications
+Subtask 3.1: Create a Sample Build Task
+cat << 'EOF' > sample-build-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: sample-build
+spec:
+  params:
+  - name: project-name
+    type: string
+    description: Name of the project to build
+    default: "sample-app"
+  steps:
+  - name: build-step
+    image: alpine:latest
+    script: |
+      #!/bin/sh
+      echo "Starting build for project: $(params.project-name)"
+      echo "Installing dependencies..."
+      sleep 5
+      echo "Compiling source code..."
+      sleep 10
+      echo "Running tests..."
+      sleep 5
+      
+      # Simulate random build success/failure for testing
+      if [ $((RANDOM % 4)) -eq 0 ]; then
+        echo "Build failed!"
+        exit 1
+      else
+        echo "Build completed successfully!"
+      fi
+EOF
+
+# Apply the build task
+kubectl apply -f sample-build-task.yaml
+Subtask 3.2: Create Pipeline with Slack Notifications
+cat << 'EOF' > pipeline-with-notifications.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: build-with-notifications
+spec:
+  params:
+  - name: project-name
+    type: string
+    description: Name of the project to build
+    default: "my-awesome-app"
+  tasks:
+  - name: notify-start
+    taskRef:
+      name: slack-notification
+    params:
+    - name: message
+      value: "Pipeline started for project $(params.project-name)"
+    - name: status
+      value: "running"
+    - name: pipeline-name
+      value: "build-with-notifications"
+  
+  - name: build-project
+    taskRef:
+      name: sample-build
+    params:
+    - name: project-name
+      value: "$(params.project-name)"
+    runAfter:
+    - notify-start
+  
+  finally:
+  - name: notify-completion
+    taskRef:
+      name: slack-notification
+    params:
+    - name: message
+      value: "Pipeline completed for project $(params.project-name). Status: $(tasks.build-project.status)"
+    - name: status
+      value: "$(tasks.build-project.status)"
+    - name: pipeline-name
+      value: "build-with-notifications"
+EOF
+
+# Apply the pipeline
+kubectl apply -f pipeline-with-notifications.yaml
+
+# Verify the pipeline was created
+tkn pipeline list
+Task 4: Test Slack Notification Workflow
+Subtask 4.1: Run the Pipeline
+# Create and run a pipeline run
+tkn pipeline start build-with-notifications \
+  --param project-name="test-application" \
+  --showlog
+
+# Alternative: Create pipeline run using YAML
+cat << 'EOF' > pipeline-run.yaml
+apiVersion: tekton.dev/v1beta1
+kind: PipelineRun
+metadata:
+  name: build-run-$(date +%s)
+spec:
+  pipelineRef:
+    name: build-with-notifications
+  params:
+  - name: project-name
+    value: "slack-test-app"
+EOF
+
+# Apply the pipeline run
+kubectl apply -f pipeline-run.yaml
+Subtask 4.2: Monitor Pipeline Execution
+# Watch pipeline runs
+tkn pipelinerun list
+
+# Get detailed information about the latest run
+LATEST_RUN=$(tkn pipelinerun list -o name | head -1 | cut -d'/' -f2)
+echo "Latest run: $LATEST_RUN"
+
+# Follow logs of the pipeline run
+tkn pipelinerun logs $LATEST_RUN -f
+
+# Check the status
+tkn pipelinerun describe $LATEST_RUN
+Subtask 4.3: Verify Slack Notifications
+Check your Slack channel to verify that you received:
+
+Start notification: When the pipeline begins
+Completion notification: When the pipeline finishes (success or failure)
+The notifications should include:
+
+Pipeline name
+Project name
+Status with appropriate emoji and color
+Timestamp
+Subtask 4.4: Test Multiple Pipeline Runs
+# Run multiple pipelines to test different scenarios
+for i in {1..3}; do
+  echo "Starting pipeline run $i"
+  tkn pipeline start build-with-notifications \
+    --param project-name="test-app-$i" \
+    --prefix-name="run-$i"
+  sleep 2
+done
+
+# Monitor all runs
+tkn pipelinerun list
+Task 5: Advanced Notification Configurations
+Subtask 5.1: Create Conditional Notifications
+Create a more sophisticated notification task that sends different messages based on conditions:
+
+cat << 'EOF' > advanced-slack-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: advanced-slack-notification
+spec:
+  params:
+  - name: pipeline-name
+    type: string
+  - name: status
+    type: string
+  - name: project-name
+    type: string
+  - name: build-duration
+    type: string
+    default: "unknown"
+  - name: commit-sha
+    type: string
+    default: "unknown"
+  steps:
+  - name: send-advanced-notification
+    image: curlimages/curl:latest
+    env:
+    - name: SLACK_WEBHOOK_URL
+      valueFrom:
+        secretKeyRef:
+          name: slack-webhook
+          key: url
+    script: |
+      #!/bin/sh
+      
+      # Determine message content based on status
+      case "$(params.status)" in
+        "Succeeded")
+          COLOR="good"
+          EMOJI=":rocket:"
+          TITLE="Build Successful!"
+          MESSAGE="Great news! The build for $(params.project-name) completed successfully."
+          ;;
+        "Failed")
+          COLOR="danger"
+          EMOJI=":fire:"
+          TITLE="Build Failed!"
+          MESSAGE="Attention needed! The build for $(params.project-name) has failed."
+          ;;
+        *)
+          COLOR="#439FE0"
+          EMOJI=":gear:"
+          TITLE="Build Status Update"
+          MESSAGE="Pipeline $(params.pipeline-name) status: $(params.status)"
+          ;;
+      esac
+      
+      # Create detailed JSON payload
+      PAYLOAD=$(cat <<JSON
+      {
+        "text": "$TITLE",
+        "attachments": [
+          {
+            "color": "$COLOR",
+            "title": "$TITLE",
+            "text": "$MESSAGE",
+            "fields": [
+              {
+                "title": "Project",
+                "value": "$(params.project-name)",
+                "short": true
+              },
+              {
+                "title": "Pipeline",
+                "value": "$(params.pipeline-name)",
+                "short": true
+              },
+              {
+                "title": "Status",
+                "value": "$EMOJI $(params.status)",
+                "short": true
+              },
+              {
+                "title": "Duration",
+                "value": "$(params.build-duration)",
+                "short": true
+              },
+              {
+                "title": "Commit",
+                "value": "$(params.commit-sha)",
+                "short": true
+              },
+              {
+                "title": "Timestamp",
+                "value": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
+                "short": true
+              }
+            ],
+            "footer": "Tekton Pipeline",
+            "footer_icon": "https://tekton.dev/favicon.ico"
+          }
+        ]
+      }
+JSON
+      )
+      
+      # Send notification
+      curl -X POST -H 'Content-type: application/json' \
+        --data "$PAYLOAD" \
+        "$SLACK_WEBHOOK_URL"
+      
+      echo "Advanced notification sent to Slack"
+EOF
+
+# Apply the advanced task
+kubectl apply -f advanced-slack-task.yaml
+Subtask 5.2: Create Pipeline with Advanced Notifications
+cat << 'EOF' > advanced-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: advanced-build-pipeline
+spec:
+  params:
+  - name: project-name
+    type: string
+    default: "advanced-app"
+  - name: commit-sha
+    type: string
+    default: "abc123"
+  tasks:
+  - name: build-project
+    taskRef:
+      name: sample-build
+    params:
+    - name: project-name
+      value: "$(params.project-name)"
+  
+  finally:
+  - name: notify-result
+    taskRef:
+      name: advanced-slack-notification
+    params:
+    - name: pipeline-name
+      value: "advanced-build-pipeline"
+    - name: project-name
+      value: "$(params.project-name)"
+    - name: status
+      value: "$(tasks.build-project.status)"
+    - name: commit-sha
+      value: "$(params.commit-sha)"
+    - name: build-duration
+      value: "$(tasks.build-project.duration)"
+EOF
+
+# Apply the advanced pipeline
+kubectl apply -f advanced-pipeline.yaml
+
+# Test the advanced pipeline
+tkn pipeline start advanced-build-pipeline \
+  --param project-name="slack-advanced-test" \
+  --param commit-sha="def456" \
+  --showlog
+Task 6: Troubleshooting and Verification
+Subtask 6.1: Debug Notification Issues
+# Check if the secret exists and has correct data
+kubectl get secret slack-webhook -o yaml
+
+# Verify tasks are properly defined
+tkn task describe slack-notification
+
+# Check pipeline runs for errors
+tkn pipelinerun list
+LATEST_RUN=$(tkn pipelinerun list -o name | head -1 | cut -d'/' -f2)
+tkn pipelinerun describe $LATEST_RUN
+
+# Check logs of notification tasks specifically
+kubectl logs -l tekton.dev/task=slack-notification --tail=50
+Subtask 6.2: Test Webhook Connectivity
+# Test the webhook URL directly
+kubectl get secret slack-webhook -o jsonpath='{.data.url}' | base64 -d > webhook_url.txt
+WEBHOOK_URL=$(cat webhook_url.txt)
+
+# Test with a simple curl command
+curl -X POST -H 'Content-type: application/json' \
+  --data '{"text":"Test message from Tekton lab"}' \
+  "$WEBHOOK_URL"
+
+# Clean up the temporary file
+rm webhook_url.txt
+Subtask 6.3: Monitor System Resources
+# Check cluster resources
+kubectl top nodes
+kubectl top pods -n tekton-pipelines
+
+# Check pipeline run resources
+kubectl get pipelineruns
+kubectl describe pipelinerun $LATEST_RUN
+
+# Check for any failed pods
+kubectl get pods --field-selector=status.phase=Failed
+Common Troubleshooting Issues
+Issue 1: Slack Webhook Not Working
+Symptoms: Pipeline runs successfully but no Slack notifications appear
+
+Solutions:
+
+# Verify webhook URL is correct
+kubectl get secret slack-webhook -o yaml
+
+# Test webhook manually
+curl -X POST -H 'Content-type: application/json' \
+  --data '{"text":"Manual test"}' \
+  "YOUR_WEBHOOK_URL"
+
+# Check notification task logs
+kubectl logs -l tekton.dev/task=slack-notification
+Issue 2: Pipeline Fails to Start
+Symptoms: Pipeline runs fail immediately
+
+Solutions:
+
+# Check if all tasks exist
+tkn task list
+
+# Verify pipeline definition
+tkn pipeline describe build-with-notifications
+
+# Check for resource constraints
+kubectl describe nodes
+Issue 3: Notifications Send But Format is Wrong
+Symptoms: Messages appear in Slack but formatting is incorrect
+
+Solutions:
+
+Verify JSON payload syntax in the task script
+Test JSON payload with online validators
+Check Slack webhook documentation for supported formats
+Lab Cleanup
+# Delete pipeline runs
+kubectl delete pipelineruns --all
+
+# Delete pipelines and tasks
+kubectl delete pipeline --all
+kubectl delete task --all
+
+# Delete secrets
+kubectl delete secret slack-webhook
+
+# Delete the kind cluster
+kind delete cluster --name tekton-lab
+
+# Remove downloaded files
+rm -f kubectl kind tkn_0.32.0_Linux_x86_64.tar.gz
+rm -f *.yaml webhook_url.txt
+Conclusion
+In this lab, you have successfully:
+
+Installed and configured a complete Tekton Pipelines environment on a single Linux machine
+Integrated Slack notifications with Tekton pipelines using webhooks
+Created reusable notification tasks that can be used across multiple pipelines
+Built comprehensive pipelines that notify stakeholders of build status in real-time
+Implemented advanced notification features including conditional messaging and detailed status information
+Tested and verified the complete notification workflow
+This integration between Tekton and Slack provides immediate visibility into your CI/CD pipeline status, enabling teams to respond quickly to build failures and celebrate successes. The notification system you've built can be extended to include additional messaging platforms, more detailed status information, and integration with other monitoring tools.
+
+The skills you've learned in this lab are directly applicable to production environments where automated notifications are crucial for maintaining efficient development workflows and ensuring rapid response to pipeline issues.
