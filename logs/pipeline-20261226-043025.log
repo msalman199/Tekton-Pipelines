@@ -1,0 +1,78 @@
+[2026-12-26 04:30:25] Pipeline monitoring started
+[2026-12-26 04:30:25] Executing pipeline with logging...
+[2026-12-26 04:30:25] === PIPELINE EXECUTION STARTED ===
+[2026-12-26 04:30:25] Timestamp: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] Project: my-first-pipeline
+[2026-12-26 04:30:25] 
+[2026-12-26 04:30:25] === BEFORE SCRIPT ===
+[2026-12-26 04:30:25] Starting pipeline execution for my-first-pipeline
+[2026-12-26 04:30:25] Build version: 1.0.0
+[2026-12-26 04:30:25] Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] 
+[2026-12-26 04:30:25] === STAGE: PREPARE ===
+[2026-12-26 04:30:25] --- Running Job: hello_world (Stage: prepare) ---
+[2026-12-26 04:30:25] Job started at: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] Hello, World! This is my first pipeline job.
+[2026-12-26 04:30:25] Current directory: /home/ubuntu/my-first-pipeline
+[2026-12-26 04:30:25] Current user: ubuntu
+[2026-12-26 04:30:25] System information:
+[2026-12-26 04:30:25] Linux ip-172-31-10-90 7.0.0-1014-aws #14~24.04.1-Ubuntu SMP PREEMPT Fri Sep 18 21:24:59 UTC 2026 x86_64 x86_64 x86_64 GNU/Linux
+[2026-12-26 04:30:25] Available disk space:
+[2026-12-26 04:30:25] Filesystem       Size  Used Avail Use% Mounted on
+[2026-12-26 04:30:25] /dev/root         29G  8.1G   20G  29% /
+[2026-12-26 04:30:25] tmpfs            1.9G  8.0K  1.9G   1% /dev/shm
+[2026-12-26 04:30:25] tmpfs            769M  1.4M  768M   1% /run
+[2026-12-26 04:30:25] tmpfs            5.0M     0  5.0M   0% /run/lock
+[2026-12-26 04:30:25] Memory information:
+[2026-12-26 04:30:25]                total        used        free      shared  buff/cache   available
+[2026-12-26 04:30:25] Mem:           3.8Gi       1.4Gi       701Mi        14Mi       1.9Gi       2.3Gi
+[2026-12-26 04:30:25] Swap:             0B          0B          0B
+[2026-12-26 04:30:25] ✓ Job 'hello_world' completed successfully
+[2026-12-26 04:30:25] Job finished at: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] 
+[2026-12-26 04:30:25] --- Running Job: prepare_environment (Stage: prepare) ---
+[2026-12-26 04:30:25] Job started at: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] Preparing build environment...
+[2026-12-26 04:30:25] Environment preparation completed
+[2026-12-26 04:30:25] ✓ Job 'prepare_environment' completed successfully
+[2026-12-26 04:30:25] Job finished at: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] 
+[2026-12-26 04:30:25] === STAGE: BUILD ===
+[2026-12-26 04:30:25] --- Running Job: build_application (Stage: build) ---
+[2026-12-26 04:30:25] Job started at: Sat Dec 26 04:30:25 UTC 2026
+[2026-12-26 04:30:25] Building application...
+[2026-12-26 04:30:25] Compiling source code...
+[2026-12-26 04:30:27] Build artifacts created
+[2026-12-26 04:30:27] ✓ Job 'build_application' completed successfully
+[2026-12-26 04:30:27] Job finished at: Sat Dec 26 04:30:27 UTC 2026
+[2026-12-26 04:30:27] 
+[2026-12-26 04:30:27] === STAGE: TEST ===
+[2026-12-26 04:30:27] --- Running Job: run_tests (Stage: test) ---
+[2026-12-26 04:30:27] Job started at: Sat Dec 26 04:30:27 UTC 2026
+[2026-12-26 04:30:27] Running automated tests...
+[2026-12-26 04:30:27] Executing unit tests...
+[2026-12-26 04:30:30] All tests passed successfully
+[2026-12-26 04:30:30] ✓ Job 'run_tests' completed successfully
+[2026-12-26 04:30:30] Job finished at: Sat Dec 26 04:30:30 UTC 2026
+[2026-12-26 04:30:30] 
+[2026-12-26 04:30:30] === STAGE: DEPLOY ===
+[2026-12-26 04:30:30] --- Running Job: deploy_application (Stage: deploy) ---
+[2026-12-26 04:30:30] Job started at: Sat Dec 26 04:30:30 UTC 2026
+[2026-12-26 04:30:30] Deploying application...
+[2026-12-26 04:30:30] Checking build status...
+[2026-12-26 04:30:30] Build completed successfully
+[2026-12-26 04:30:30] Checking test results...
+[2026-12-26 04:30:30] Test results: PASSED
+[2026-12-26 04:30:30] Deployment completed successfully
+[2026-12-26 04:30:30] Application is now live!
+[2026-12-26 04:30:30] ✓ Job 'deploy_application' completed successfully
+[2026-12-26 04:30:30] Job finished at: Sat Dec 26 04:30:30 UTC 2026
+[2026-12-26 04:30:30] 
+[2026-12-26 04:30:30] === AFTER SCRIPT ===
+[2026-12-26 04:30:30] Job completed at Sat Dec 26 04:30:30 UTC 2026
+[2026-12-26 04:30:30] Cleaning up temporary files...
+[2026-12-26 04:30:30] 
+[2026-12-26 04:30:30] === PIPELINE EXECUTION COMPLETED ===
+[2026-12-26 04:30:30] All stages completed successfully!
+[2026-12-26 04:30:30] Pipeline finished at: Sat Dec 26 04:30:30 UTC 2026
+[2026-12-26 04:30:30] Pipeline monitoring completed

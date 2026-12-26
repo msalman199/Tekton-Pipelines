@@ -1,0 +1,144 @@
+# GitLab CI/CD Pipeline Configuration
+# This file defines the stages and jobs for our first pipeline
+
+# Define the stages that will run in sequence
+stages:
+  - prepare
+  - build
+  - test
+  - deploy
+
+# Global variables available to all jobs
+variables:
+  PROJECT_NAME: "my-first-pipeline"
+  BUILD_VERSION: "1.0.0"
+  LOG_LEVEL: "info"
+
+# Before script runs before each job
+before_script:
+  - echo "Starting pipeline execution for $PROJECT_NAME"
+  - echo "Build version: $BUILD_VERSION"
+  - date
+
+# Job 1: Prepare environment
+prepare_environment:
+  stage: prepare
+  script:
+    - echo "Preparing build environment..."
+    - mkdir -p build
+    - mkdir -p artifacts
+    - echo "Environment preparation completed"
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 hour
+
+# Job 2: Build application
+build_application:
+  stage: build
+  script:
+    - echo "Building application..."
+    - echo "Compiling source code..."
+    - sleep 2  # Simulate build time
+    - echo "Build completed successfully" > build/build-status.txt
+    - echo "Build artifacts created"
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 day
+  dependencies:
+    - prepare_environment
+
+# Job 3: Run tests
+run_tests:
+  stage: test
+  script:
+    - echo "Running automated tests..."
+    - echo "Executing unit tests..."
+    - sleep 3  # Simulate test execution
+    - echo "All tests passed successfully"
+    - echo "Test results: PASSED" > build/test-results.txt
+  dependencies:
+    - build_application
+
+# Job 4: Deploy application
+deploy_application:
+  stage: deploy
+  script:
+    - echo "Deploying application..."
+    - echo "Checking build status..."
+    - cat build/build-status.txt
+    - echo "Checking test results..."
+    - cat build/test-results.txt
+    - echo "Deployment completed successfully"
+    - echo "Application is now live!"
+  dependencies:
+    - run_tests
+  only:
+    - main
+    - master
+
+# After script runs after each job
+after_script:
+  - echo "Job completed at $(date)"
+  - echo "Cleaning up temporary files..."
+# Simple standalone job for demonstration
+hello_world:
+  stage: prepare
+  script:
+    - echo "Hello, World! This is my first pipeline job."
+    - echo "Current directory: $(pwd)"
+    - echo "Current user: $(whoami)"
+    - echo "System information:"
+    - uname -a
+    - echo "Available disk space:"
+    - df -h
+    - echo "Memory information:"
+    - free -h
+  allow_failure: false
+  timeout: 5m
+# Conditional job that only runs on specific conditions
+conditional_job:
+  stage: test
+  script:
+    - echo "This job runs only under specific conditions"
+    - echo "Current branch: $CI_COMMIT_REF_NAME"
+    - echo "Commit message: $CI_COMMIT_MESSAGE"
+  rules:
+    - if: '$CI_COMMIT_MESSAGE =~ /deploy/'
+      when: always
+    - when: manual
+  allow_failure: true
+
+# Parallel jobs example
+parallel_job_1:
+  stage: test
+  script:
+    - echo "Running parallel job 1"
+    - sleep 2
+    - echo "Parallel job 1 completed"
+
+parallel_job_2:
+  stage: test
+  script:
+    - echo "Running parallel job 2"
+    - sleep 3
+    - echo "Parallel job 2 completed"
+
+parallel_job_3:
+  stage: test
+  script:
+    - echo "Running parallel job 3"
+    - sleep 1
+    - echo "Parallel job 3 completed"
+
+environment_test:
+  stage: test
+  variables:
+    CUSTOM_VAR: "custom_value"
+    DEBUG_MODE: "true"
+  script:
+    - echo "Custom variable: $CUSTOM_VAR"
+    - echo "Debug mode: $DEBUG_MODE"
+    - echo "All environment variables:"
+    - env | grep -E "(CUSTOM_VAR|DEBUG_MODE|PROJECT_NAME)"
