@@ -1,0 +1,29 @@
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: canary-promotion
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: validation-result
+    type: string
+  - name: canary-image
+    type: string
+  steps:
+  - name: promote-or-rollback
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      RESULT=""
+      if [ "" = "success" ]; then
+        echo "Promoting canary image to stable deployment"
+        kubectl set image deployment/myapp-stable myapp= -n deployment-strategies
+        kubectl rollout status deployment/myapp-stable -n deployment-strategies --timeout=180s
+        kubectl delete deployment myapp-canary -n deployment-strategies --ignore-not-found=true
+        echo "Promotion completed"
+      else
+        echo "Validation failed, removing canary deployment"
+        kubectl delete deployment myapp-canary -n deployment-strategies --ignore-not-found=true
+        exit 1
+      fi

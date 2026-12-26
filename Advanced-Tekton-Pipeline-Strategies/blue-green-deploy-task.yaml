@@ -1,0 +1,58 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: blue-green-deploy
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: image
+    type: string
+  - name: version
+    type: string
+  - name: environment
+    type: string
+  steps:
+  - name: deploy-environment
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      ENV=
+      cat <<DEPLOY_EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: myapp-
+        namespace: deployment-strategies
+        labels:
+          app: myapp
+          environment: 
+      spec:
+        replicas: 2
+        selector:
+          matchLabels:
+            app: myapp
+            environment: 
+        template:
+          metadata:
+            labels:
+              app: myapp
+              environment: 
+          spec:
+            containers:
+            - name: myapp
+              image: 
+              ports:
+              - containerPort: 8080
+              env:
+              - name: APP_VERSION
+                value: ""
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 5
+                periodSeconds: 5
+      DEPLOY_EOF
+      kubectl rollout status deployment/myapp- -n deployment-strategies --timeout=180s
+      echo " environment deployed"

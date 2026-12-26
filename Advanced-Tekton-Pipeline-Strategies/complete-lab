@@ -1,0 +1,773 @@
+Lab: Advanced Tekton Pipeline Deployment Strategies
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Implement a canary deployment strategy using Tekton Pipelines
+Implement a blue-green deployment strategy with automated traffic switching
+Design and execute a rollback pipeline for failed deployments
+Validate deployment health using Tekton Task results and readiness checks
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Kubernetes concepts (pods, services, deployments)
+Familiarity with YAML configuration files
+Basic knowledge of containerization concepts
+Understanding of CI/CD pipeline fundamentals
+Comfort with command-line interface operations
+This lab is performed on a Linux machine in an isolated, self-owned practice environment (a single-node kind Kubernetes cluster). No production systems or shared infrastructure are used.
+
+Install the required tools with the exact commands below:
+
+# Update system packages
+sudo apt update && sudo apt upgrade -y
+
+# Install base utilities
+sudo apt install -y curl wget git vim jq
+
+# Install Docker
+curl -fsSL https://get.docker.com -o get-docker.sh
+sudo sh get-docker.sh
+sudo usermod -aG docker $USER
+newgrp docker
+
+# Install kubectl
+curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+sudo install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+
+# Install kind (Kubernetes in Docker)
+curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
+chmod +x ./kind
+sudo mv ./kind /usr/local/bin/kind
+
+# Install the Tekton CLI (tkn)
+curl -LO https://github.com/tektoncd/cli/releases/download/v0.32.0/tkn_0.32.0_Linux_x86_64.tar.gz
+tar xvzf tkn_0.32.0_Linux_x86_64.tar.gz tkn
+sudo install tkn /usr/local/bin/
+Verify the tools installed correctly:
+
+docker --version
+kubectl version --client
+kind --version
+tkn version
+Task 1: Build the Cluster and Sample Application
+Subtask 1.1: Create the Kubernetes Cluster and Install Tekton
+# Create a two-node kind cluster
+cat <<EOF > kind-config.yaml
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+- role: control-plane
+- role: worker
+EOF
+
+kind create cluster --config=kind-config.yaml --name=tekton-advanced
+
+# Confirm the cluster is reachable
+kubectl cluster-info --context kind-tekton-advanced
+
+# Install Tekton Pipelines
+kubectl apply --filename https://storage.googleapis.com/tekton-releases/pipeline/latest/release.yaml
+
+# Wait for Tekton components to become ready
+kubectl wait --for=condition=Ready pods --all -n tekton-pipelines --timeout=300s
+
+# Verify installation
+kubectl get pods -n tekton-pipelines
+Deliverable: Output of kubectl get pods -n tekton-pipelines showing all pods in the tekton-pipelines namespace with STATUS = Running.
+
+Subtask 1.2: Create the Sample Application Image
+mkdir -p ~/tekton-advanced-lab/app
+cd ~/tekton-advanced-lab/app
+
+cat <<EOF > app.py
+from flask import Flask, jsonify
+import os
+
+app = Flask(__name__)
+
+@app.route('/')
+def hello():
+    version = os.environ.get('APP_VERSION', 'v1.0.0')
+    return jsonify({
+        'message': 'Hello from Advanced Tekton Lab',
+        'version': version
+    })
+
+@app.route('/health')
+def health():
+    return jsonify({'status': 'healthy'})
+
+if __name__ == '__main__':
+    app.run(host='0.0.0.0', port=8080)
+EOF
+
+cat <<EOF > requirements.txt
+Flask==2.3.3
+gunicorn==21.2.0
+EOF
+
+cat <<EOF > Dockerfile
+FROM python:3.9-slim
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY app.py .
+ARG APP_VERSION=v1.0.0
+ENV APP_VERSION=\${APP_VERSION}
+EXPOSE 8080
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "app:app"]
+EOF
+
+# Build three versions of the application
+docker build -t myapp:v1.0.0 --build-arg APP_VERSION=v1.0.0 .
+docker build -t myapp:v2.0.0 --build-arg APP_VERSION=v2.0.0 .
+docker build -t myapp:v3-broken --build-arg APP_VERSION=v3-broken .
+
+# Load all images into the kind cluster
+kind load docker-image myapp:v1.0.0 --name=tekton-advanced
+kind load docker-image myapp:v2.0.0 --name=tekton-advanced
+kind load docker-image myapp:v3-broken --name=tekton-advanced
+Subtask 1.3: Create the Namespace and Services
+mkdir -p ~/tekton-advanced-lab/k8s-manifests
+cd ~/tekton-advanced-lab/k8s-manifests
+
+cat <<EOF > namespace.yaml
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: deployment-strategies
+EOF
+
+cat <<EOF > service.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: myapp-service
+  namespace: deployment-strategies
+spec:
+  selector:
+    app: myapp
+    environment: blue
+  ports:
+  - port: 80
+    targetPort: 8080
+  type: ClusterIP
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: myapp-canary-service
+  namespace: deployment-strategies
+spec:
+  selector:
+    app: myapp
+    track: canary
+  ports:
+  - port: 80
+    targetPort: 8080
+  type: ClusterIP
+EOF
+
+kubectl apply -f namespace.yaml
+kubectl apply -f service.yaml
+kubectl get svc -n deployment-strategies
+Deliverable: kubectl get svc -n deployment-strategies lists myapp-service and myapp-canary-service, both ClusterIP.
+
+Task 2: Implement the Canary Deployment Strategy
+Subtask 2.1: Create the Canary and Stable Deploy Tasks
+mkdir -p ~/tekton-advanced-lab/tekton
+cd ~/tekton-advanced-lab/tekton
+
+cat <<EOF > canary-deploy-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: canary-deploy
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: image
+    type: string
+  - name: version
+    type: string
+  steps:
+  - name: deploy-canary
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      cat <<DEPLOY_EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: myapp-canary
+        namespace: deployment-strategies
+        labels:
+          app: myapp
+          track: canary
+      spec:
+        replicas: 1
+        selector:
+          matchLabels:
+            app: myapp
+            track: canary
+        template:
+          metadata:
+            labels:
+              app: myapp
+              track: canary
+          spec:
+            containers:
+            - name: myapp
+              image: $(params.image)
+              ports:
+              - containerPort: 8080
+              env:
+              - name: APP_VERSION
+                value: "$(params.version)"
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 5
+                periodSeconds: 5
+      DEPLOY_EOF
+      kubectl rollout status deployment/myapp-canary -n deployment-strategies --timeout=180s
+      echo "Canary deployment ready"
+EOF
+
+cat <<EOF > stable-deploy-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: stable-deploy
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: image
+    type: string
+  - name: version
+    type: string
+  steps:
+  - name: deploy-stable
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      cat <<DEPLOY_EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: myapp-stable
+        namespace: deployment-strategies
+        labels:
+          app: myapp
+          track: stable
+      spec:
+        replicas: 3
+        selector:
+          matchLabels:
+            app: myapp
+            track: stable
+        template:
+          metadata:
+            labels:
+              app: myapp
+              track: stable
+          spec:
+            containers:
+            - name: myapp
+              image: $(params.image)
+              ports:
+              - containerPort: 8080
+              env:
+              - name: APP_VERSION
+                value: "$(params.version)"
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 5
+                periodSeconds: 5
+      DEPLOY_EOF
+      kubectl rollout status deployment/myapp-stable -n deployment-strategies --timeout=180s
+      echo "Stable deployment ready"
+EOF
+
+kubectl apply -f canary-deploy-task.yaml
+kubectl apply -f stable-deploy-task.yaml
+Subtask 2.2: Create the Canary Validation Task
+cat <<EOF > canary-validation-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: canary-validation
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: canary-service
+    type: string
+    default: "myapp-canary-service"
+  - name: attempts
+    type: string
+    default: "10"
+  results:
+  - name: validation-result
+    description: Result of canary validation, either success or failure
+  steps:
+  - name: validate-canary
+    image: curlimages/curl:latest
+    script: |
+      #!/bin/sh
+      set -e
+      URL="http://$(params.canary-service).deployment-strategies.svc.cluster.local/health"
+      SUCCESS=0
+      TOTAL=$(params.attempts)
+      i=1
+      while [ "$i" -le "$TOTAL" ]; do
+        if curl -s -f "$URL" > /dev/null 2>&1; then
+          SUCCESS=$((SUCCESS + 1))
+          echo "Attempt $i: SUCCESS"
+        else
+          echo "Attempt $i: FAILED"
+        fi
+        i=$((i + 1))
+        sleep 2
+      done
+      RATE=$((SUCCESS * 100 / TOTAL))
+      echo "Success rate: $RATE%"
+      if [ "$RATE" -ge 80 ]; then
+        printf "success" > $(results.validation-result.path)
+      else
+        printf "failure" > $(results.validation-result.path)
+        exit 1
+      fi
+EOF
+
+kubectl apply -f canary-validation-task.yaml
+Subtask 2.3: Create the Canary Promotion Task and Pipeline
+cat <<EOF > canary-promotion-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: canary-promotion
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: validation-result
+    type: string
+  - name: canary-image
+    type: string
+  steps:
+  - name: promote-or-rollback
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      RESULT="$(params.validation-result)"
+      if [ "$RESULT" = "success" ]; then
+        echo "Promoting canary image to stable deployment"
+        kubectl set image deployment/myapp-stable myapp=$(params.canary-image) -n deployment-strategies
+        kubectl rollout status deployment/myapp-stable -n deployment-strategies --timeout=180s
+        kubectl delete deployment myapp-canary -n deployment-strategies --ignore-not-found=true
+        echo "Promotion completed"
+      else
+        echo "Validation failed, removing canary deployment"
+        kubectl delete deployment myapp-canary -n deployment-strategies --ignore-not-found=true
+        exit 1
+      fi
+EOF
+
+cat <<EOF > canary-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: canary-deployment-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: stable-image
+    type: string
+  - name: canary-image
+    type: string
+  - name: stable-version
+    type: string
+  - name: canary-version
+    type: string
+  tasks:
+  - name: deploy-stable
+    taskRef:
+      name: stable-deploy
+    params:
+    - name: image
+      value: $(params.stable-image)
+    - name: version
+      value: $(params.stable-version)
+  - name: deploy-canary
+    taskRef:
+      name: canary-deploy
+    params:
+    - name: image
+      value: $(params.canary-image)
+    - name: version
+      value: $(params.canary-version)
+    runAfter:
+    - deploy-stable
+  - name: validate-canary
+    taskRef:
+      name: canary-validation
+    params:
+    - name: canary-service
+      value: "myapp-canary-service"
+    - name: attempts
+      value: "10"
+    runAfter:
+    - deploy-canary
+  - name: promote-canary
+    taskRef:
+      name: canary-promotion
+    params:
+    - name: validation-result
+      value: \$(tasks.validate-canary.results.validation-result)
+    - name: canary-image
+      value: $(params.canary-image)
+    runAfter:
+    - validate-canary
+EOF
+
+kubectl apply -f canary-promotion-task.yaml
+kubectl apply -f canary-pipeline.yaml
+
+# Run the canary pipeline: stable v1.0.0, canary v2.0.0 (expected to pass validation)
+tkn pipeline start canary-deployment-pipeline \
+  -n deployment-strategies \
+  -p stable-image=myapp:v1.0.0 \
+  -p canary-image=myapp:v2.0.0 \
+  -p stable-version=v1.0.0 \
+  -p canary-version=v2.0.0 \
+  --showlog
+Deliverable: The tkn pipeline start log shows all four tasks (deploy-stable, deploy-canary, validate-canary, promote-canary) completing with status Succeeded, and kubectl get deployment myapp-stable -n deployment-strategies -o jsonpath='{.spec.template.spec.containers[0].image}' returns myapp:v2.0.0.
+
+Task 3: Implement Blue-Green Deployment and Rollback
+Subtask 3.1: Create Blue-Green Deploy and Switch Tasks
+cat <<EOF > blue-green-deploy-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: blue-green-deploy
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: image
+    type: string
+  - name: version
+    type: string
+  - name: environment
+    type: string
+  steps:
+  - name: deploy-environment
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      ENV=$(params.environment)
+      cat <<DEPLOY_EOF | kubectl apply -f -
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: myapp-$ENV
+        namespace: deployment-strategies
+        labels:
+          app: myapp
+          environment: $ENV
+      spec:
+        replicas: 2
+        selector:
+          matchLabels:
+            app: myapp
+            environment: $ENV
+        template:
+          metadata:
+            labels:
+              app: myapp
+              environment: $ENV
+          spec:
+            containers:
+            - name: myapp
+              image: $(params.image)
+              ports:
+              - containerPort: 8080
+              env:
+              - name: APP_VERSION
+                value: "$(params.version)"
+              readinessProbe:
+                httpGet:
+                  path: /health
+                  port: 8080
+                initialDelaySeconds: 5
+                periodSeconds: 5
+      DEPLOY_EOF
+      kubectl rollout status deployment/myapp-$ENV -n deployment-strategies --timeout=180s
+      echo "$ENV environment deployed"
+EOF
+
+cat <<EOF > blue-green-switch-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: blue-green-switch
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: target-environment
+    type: string
+  results:
+  - name: previous-environment
+    description: The environment that was active before the switch
+  steps:
+  - name: switch-traffic
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      TARGET_ENV=$(params.target-environment)
+      CURRENT_ENV=$(kubectl get service myapp-service -n deployment-strategies -o jsonpath='{.spec.selector.environment}')
+      echo "Current environment: $CURRENT_ENV"
+      printf "%s" "$CURRENT_ENV" > $(results.previous-environment.path)
+      kubectl patch service myapp-service -n deployment-strategies \
+        -p '{"spec":{"selector":{"app":"myapp","environment":"'"$TARGET_ENV"'"}}}'
+      echo "Traffic switched to $TARGET_ENV"
+EOF
+
+kubectl apply -f blue-green-deploy-task.yaml
+kubectl apply -f blue-green-switch-task.yaml
+Subtask 3.2: Create the Blue-Green Pipeline and Run It
+cat <<EOF > blue-green-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: blue-green-deployment-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: new-image
+    type: string
+  - name: new-version
+    type: string
+  - name: target-environment
+    type: string
+  tasks:
+  - name: deploy-new-version
+    taskRef:
+      name: blue-green-deploy
+    params:
+    - name: image
+      value: $(params.new-image)
+    - name: version
+      value: $(params.new-version)
+    - name: environment
+      value: $(params.target-environment)
+  - name: switch-traffic
+    taskRef:
+      name: blue-green-switch
+    params:
+    - name: target-environment
+      value: $(params.target-environment)
+    runAfter:
+    - deploy-new-version
+EOF
+
+kubectl apply -f blue-green-pipeline.yaml
+
+# First establish the "blue" environment as the initial baseline
+tkn pipeline start blue-green-deployment-pipeline \
+  -n deployment-strategies \
+  -p new-image=myapp:v1.0.0 \
+  -p new-version=v1.0.0 \
+  -p target-environment=blue \
+  --showlog
+
+# Deploy v2.0.0 to "green" and switch traffic to it
+tkn pipeline start blue-green-deployment-pipeline \
+  -n deployment-strategies \
+  -p new-image=myapp:v2.0.0 \
+  -p new-version=v2.0.0 \
+  -p target-environment=green \
+  --showlog
+
+kubectl get service myapp-service -n deployment-strategies -o jsonpath='{.spec.selector.environment}'
+echo
+Deliverable: The final command prints green, confirming the service now routes to the green environment running myapp:v2.0.0.
+
+Subtask 3.3: Create and Run the Rollback Pipeline
+Now simulate a bad release and use a rollback Task to recover. First deploy the broken image to blue, then use a rollback Task that switches the service selector back to the last known good environment.
+
+cat <<EOF > rollback-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: rollback-environment
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: safe-environment
+    type: string
+    description: The last known good environment to restore traffic to
+  steps:
+  - name: rollback
+    image: bitnami/kubectl:latest
+    script: |
+      #!/bin/bash
+      set -e
+      SAFE_ENV=$(params.safe-environment)
+      echo "Rolling back service traffic to $SAFE_ENV"
+      kubectl patch service myapp-service -n deployment-strategies \
+        -p '{"spec":{"selector":{"app":"myapp","environment":"'"$SAFE_ENV"'"}}}'
+      CURRENT=$(kubectl get service myapp-service -n deployment-strategies -o jsonpath='{.spec.selector.environment}')
+      echo "Service now points to: $CURRENT"
+      if [ "$CURRENT" != "$SAFE_ENV" ]; then
+        echo "Rollback verification FAILED"
+        exit 1
+      fi
+      echo "Rollback verified successfully"
+EOF
+
+cat <<EOF > health-check-task.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Task
+metadata:
+  name: health-check
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: attempts
+    type: string
+    default: "5"
+  results:
+  - name: health-status
+    description: healthy or unhealthy based on service response
+  steps:
+  - name: check-health
+    image: curlimages/curl:latest
+    script: |
+      #!/bin/sh
+      set -e
+      URL="http://myapp-service.deployment-strategies.svc.cluster.local/health"
+      i=1
+      TOTAL=$(params.attempts)
+      while [ "$i" -le "$TOTAL" ]; do
+        if RESPONSE=$(curl -s -f "$URL" 2>/dev/null); then
+          echo "Attempt $i: $RESPONSE"
+          case "$RESPONSE" in
+            *healthy*)
+              printf "healthy" > $(results.health-status.path)
+              echo "Health check PASSED"
+              exit 0
+              ;;
+          esac
+        else
+          echo "Attempt $i: request failed"
+        fi
+        i=$((i + 1))
+        sleep 3
+      done
+      printf "unhealthy" > $(results.health-status.path)
+      echo "Health check FAILED after $TOTAL attempts"
+      exit 1
+EOF
+
+kubectl apply -f health-check-task.yaml
+kubectl apply -f rollback-task.yaml
+Now build the rollback pipeline that ties deployment of the broken build, a health check, and an automatic rollback together:
+
+cat <<EOF > rollback-pipeline.yaml
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: rollback-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: bad-image
+    type: string
+  - name: bad-version
+    type: string
+  - name: broken-environment
+    type: string
+  - name: safe-environment
+    type: string
+  tasks:
+  - name: deploy-broken-version
+    taskRef:
+      name: blue-green-deploy
+    params:
+    - name: image
+      value: $(params.bad-image)
+    - name: version
+      value: $(params.bad-version)
+    - name: environment
+      value: $(params.broken-environment)
+  - name: switch-to-broken
+    taskRef:
+      name: blue-green-switch
+    params:
+    - name: target-environment
+      value: $(params.broken-environment)
+    runAfter:
+    - deploy-broken-version
+  - name: check-health
+    taskRef:
+      name: health-check
+    params:
+    - name: attempts
+      value: "5"
+    runAfter:
+    - switch-to-broken
+  - name: rollback-if-unhealthy
+    taskRef:
+      name: rollback-environment
+    params:
+    - name: safe-environment
+      value: $(params.safe-environment)
+    runAfter:
+    - check-health
+EOF
+
+kubectl apply -f rollback-pipeline.yaml
+
+# Run the rollback pipeline with the broken image deployed to "blue"
+# (green is currently healthy and serving v2.0.0, so it is our safe environment)
+tkn pipeline start rollback-pipeline \
+  -n deployment-strategies \
+  -p bad-image=myapp:v3-broken \
+  -p bad-version=v3-broken \
+  -p broken-environment=blue \
+  -p safe-environment=green \
+  --showlog
+Because myapp:v3-broken still serves /health successfully in this lab's Flask app, the check-health task will pass in this particular run since the app itself has no real fault injected. To observe the failure path, intentionally break health check reachability by scaling the broken deployment to zero replicas before health checking runs, then re-run rollback manually:
+
+# Simulate a failed rollout by scaling the broken deployment down after the switch
+kubectl scale deployment myapp-blue -n deployment-strategies --replicas=0
+
+# Confirm the service is currently unreachable through the blue path
+kubectl get endpoints myapp-service -n deployment-strategies
+
+# Manually invoke the rollback Task to restore traffic to the safe environment
+tkn task start rollback-environment \
+  -n deployment-strategies \
+  -p safe-environment=green \
+  --showlog
+
+kubectl get service myapp-service -n deployment-strategies -o jsonpath='{.spec.selector.environment}'
+echo
+Deliverable: After the manual rollback run, the service selector prints green, and kubectl get pods -n deployment-strategies -l environment=green shows running pods handling traffic, confirming the rollback mechanism correctly restored service to the last known good environment.
+
+Expected Outcomes
+A working canary pipeline that deploys a canary version alongside a stable version, validates it against a health endpoint, and promotes or discards it based on that validation
+A working blue-green pipeline that deploys a new version to an idle environment and atomically switches service traffic using a label selector patch
+A working rollback pipeline and standalone rollback Task that restores traffic to a known good environment when a new release proves unhealthy
+Troubleshooting
+Task fails with "unable to connect" errors in curl-based validation steps: check that the target Service and Deployment share matching label selectors with kubectl describe service <name> -n deployment-strategies and confirm pods are Running and Ready with kubectl get pods -n deployment-strategies -o wide.
+tkn pipeline start hangs waiting on a TaskRun: check kubectl get taskrun -n deployment-strategies and kubectl logs -n deployment-strategies <pod-name> -c step-<step-name> to see the exact step that stalled; a common cause is an image that was built locally but never loaded into the kind cluster with kind load docker-image.
+Conclusion
+In this lab, you built three complete Tekton-based deployment strategies on a self-contained kind cluster: a canary pipeline that gradually validates a new version before promoting it, a blue-green pipeline that deploys to an idle environment and atomically switches traffic through a Service selector patch, and a rollback pipeline that detects an unhealthy release and restores traffic to the last known good environment. You practiced writing Tekton Tasks with parameters and results, wiring them into Pipelines with runAfter dependencies, and verifying each stage's outcome directly against cluster state using kubectl and tkn. These patterns form the foundation of safe, automated progressive delivery and directly transfer to production-grade Tekton or Argo-based deployment pipelines.

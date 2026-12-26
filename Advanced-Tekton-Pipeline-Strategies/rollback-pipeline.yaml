@@ -1,0 +1,47 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: rollback-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+    - name: bad-image
+      type: string
+    - name: bad-version
+      type: string
+    - name: broken-environment
+      type: string
+    - name: safe-environment
+      type: string
+  tasks:
+    - name: deploy-broken
+      taskRef:
+        name: blue-green-deploy
+      params:
+        - name: image
+          value: "$(params.bad-image)"
+        - name: version
+          value: "$(params.bad-version)"
+        - name: environment
+          value: "$(params.broken-environment)"
+    - name: switch-to-broken
+      runAfter:
+        - deploy-broken
+      taskRef:
+        name: blue-green-switch
+      params:
+        - name: target-environment
+          value: "$(params.broken-environment)"
+    - name: run-health-check
+      runAfter:
+        - switch-to-broken
+      taskRef:
+        name: health-check
+    - name: rollback-traffic
+      runAfter:
+        - run-health-check
+      taskRef:
+        name: rollback-environment
+      params:
+        - name: safe-environment
+          value: "$(params.safe-environment)"

@@ -1,0 +1,54 @@
+apiVersion: tekton.dev/v1beta1
+kind: Pipeline
+metadata:
+  name: canary-deployment-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+  - name: stable-image
+    type: string
+  - name: canary-image
+    type: string
+  - name: stable-version
+    type: string
+  - name: canary-version
+    type: string
+  tasks:
+  - name: deploy-stable
+    taskRef:
+      name: stable-deploy
+    params:
+    - name: image
+      value: 
+    - name: version
+      value: 
+  - name: deploy-canary
+    taskRef:
+      name: canary-deploy
+    params:
+    - name: image
+      value: 
+    - name: version
+      value: 
+    runAfter:
+    - deploy-stable
+  - name: validate-canary
+    taskRef:
+      name: canary-validation
+    params:
+    - name: canary-service
+      value: "myapp-canary-service"
+    - name: attempts
+      value: "10"
+    runAfter:
+    - deploy-canary
+  - name: promote-canary
+    taskRef:
+      name: canary-promotion
+    params:
+    - name: validation-result
+      value: $(tasks.validate-canary.results.validation-result)
+    - name: canary-image
+      value: 
+    runAfter:
+    - validate-canary

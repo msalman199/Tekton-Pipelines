@@ -1,0 +1,32 @@
+apiVersion: tekton.dev/v1
+kind: Pipeline
+metadata:
+  name: blue-green-deployment-pipeline
+  namespace: deployment-strategies
+spec:
+  params:
+    - name: new-image
+      type: string
+    - name: new-version
+      type: string
+    - name: target-environment
+      type: string
+  tasks:
+    - name: deploy-new-environment
+      taskRef:
+        name: blue-green-deploy
+      params:
+        - name: image
+          value: "$(params.new-image)"
+        - name: version
+          value: "$(params.new-version)"
+        - name: environment
+          value: "$(params.target-environment)"
+    - name: switch-traffic
+      runAfter:
+        - deploy-new-environment
+      taskRef:
+        name: blue-green-switch
+      params:
+        - name: target-environment
+          value: "$(params.target-environment)"

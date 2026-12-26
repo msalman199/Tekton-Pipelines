@@ -1,0 +1,18 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: blue-green-switch
+spec:
+  params:
+    - name: target-environment
+      type: string
+  results:
+    - name: previous-environment
+      description: Previously active environment
+  steps:
+    - name: switch
+      image: bitnami/kubectl:latest
+      script: |
+        #!/usr/bin/env bash
+        set -euo pipefail
+        echo -n "$(params.target-environment)" > "$(results.previous-environment.path)"

@@ -1,0 +1,22 @@
+apiVersion: tekton.dev/v1
+kind: Task
+metadata:
+  name: rollback-environment
+  namespace: deployment-strategies
+spec:
+  params:
+    - name: safe-environment
+      type: string
+      description: The last known good environment to restore traffic to
+  steps:
+    - name: rollback
+      image: bitnami/kubectl:latest
+      script: |
+        #!/bin/bash
+        set -e
+        SAFE_ENV="$(params.safe-environment)"
+        echo "Rolling back service traffic to $SAFE_ENV"
+        kubectl patch service myapp-service -n deployment-strategies \
+          -p '{"spec":{"selector":{"app":"myapp","environment":"'"$SAFE_ENV"'"}}}'
+        CURRENT=$(kubectl get service myapp-service -n deployment-strategies -o jsonpath='{.spec.selector.environment}')
+        echo "Current active environment: $CURRENT"
