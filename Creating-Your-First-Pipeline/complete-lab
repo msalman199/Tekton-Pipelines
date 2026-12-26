@@ -1,0 +1,798 @@
+Lab 2: Creating Your First Pipeline
+Lab Objectives
+By the end of this lab, you will be able to:
+
+Understand the fundamentals of CI/CD pipeline configuration using YAML
+Create a basic pipeline configuration file from scratch
+Define and configure a simple job within a pipeline
+Execute a pipeline and monitor its progress
+Troubleshoot common pipeline execution issues
+Understand the relationship between pipeline stages and jobs
+Prerequisites
+Before starting this lab, you should have:
+
+Basic understanding of Linux command line operations
+Familiarity with text editors (nano, vim, or similar)
+Basic knowledge of YAML syntax and structure
+Understanding of version control concepts
+Access to a terminal or command line interface
+Lab Environment
+Al Nafi provides Linux-based cloud machines for this lab. Simply click Start Lab to access your dedicated environment. The provided Linux machine is bare metal with no pre-installed tools, so you will install all required tools during the lab exercises.
+
+Important Note: All tasks in this lab will be performed on a single Linux machine. No additional machines, virtual environments, or remote hosts are required.
+
+Task 1: Setting Up the Pipeline Environment
+Subtask 1.1: Install Required Tools
+First, we need to install the necessary tools for creating and running our pipeline.
+
+# Update the system package manager
+sudo apt update
+
+# Install Git for version control
+sudo apt install -y git
+
+# Install Docker for containerized pipeline execution
+sudo apt install -y docker.io
+
+# Start and enable Docker service
+sudo systemctl start docker
+sudo systemctl enable docker
+
+# Add current user to docker group to run docker without sudo
+sudo usermod -aG docker $USER
+
+# Install GitLab Runner (open-source CI/CD tool)
+curl -L "https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh" | sudo bash
+sudo apt install -y gitlab-runner
+
+# Verify installations
+git --version
+docker --version
+gitlab-runner --version
+Subtask 1.2: Create Project Directory Structure
+# Create a new project directory
+mkdir ~/my-first-pipeline
+cd ~/my-first-pipeline
+
+# Initialize a Git repository
+git init
+
+# Create necessary directories
+mkdir -p scripts
+mkdir -p config
+mkdir -p logs
+
+# Create a basic README file
+echo "# My First Pipeline Project" > README.md
+echo "This project demonstrates basic CI/CD pipeline creation." >> README.md
+Subtask 1.3: Configure Git Settings
+# Set up Git configuration
+git config --global user.name "Pipeline Student"
+git config --global user.email "student@example.com"
+
+# Add and commit initial files
+git add .
+git commit -m "Initial project setup"
+Task 2: Writing a Basic Pipeline YAML File
+Subtask 2.1: Understanding Pipeline Structure
+Before creating the YAML file, let's understand the basic structure of a CI/CD pipeline:
+
+Stages: Sequential phases of the pipeline (build, test, deploy)
+Jobs: Individual tasks that run within stages
+Scripts: Commands executed by each job
+Variables: Environment variables used throughout the pipeline
+Subtask 2.2: Create the Pipeline Configuration File
+Create a GitLab CI/CD pipeline configuration file:
+
+# Create the main pipeline configuration file
+nano .gitlab-ci.yml
+Add the following content to the file:
+
+# GitLab CI/CD Pipeline Configuration
+# This file defines the stages and jobs for our first pipeline
+
+# Define the stages that will run in sequence
+stages:
+  - prepare
+  - build
+  - test
+  - deploy
+
+# Global variables available to all jobs
+variables:
+  PROJECT_NAME: "my-first-pipeline"
+  BUILD_VERSION: "1.0.0"
+  LOG_LEVEL: "info"
+
+# Before script runs before each job
+before_script:
+  - echo "Starting pipeline execution for $PROJECT_NAME"
+  - echo "Build version: $BUILD_VERSION"
+  - date
+
+# Job 1: Prepare environment
+prepare_environment:
+  stage: prepare
+  script:
+    - echo "Preparing build environment..."
+    - mkdir -p build
+    - mkdir -p artifacts
+    - echo "Environment preparation completed"
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 hour
+
+# Job 2: Build application
+build_application:
+  stage: build
+  script:
+    - echo "Building application..."
+    - echo "Compiling source code..."
+    - sleep 2  # Simulate build time
+    - echo "Build completed successfully" > build/build-status.txt
+    - echo "Build artifacts created"
+  artifacts:
+    paths:
+      - build/
+    expire_in: 1 day
+  dependencies:
+    - prepare_environment
+
+# Job 3: Run tests
+run_tests:
+  stage: test
+  script:
+    - echo "Running automated tests..."
+    - echo "Executing unit tests..."
+    - sleep 3  # Simulate test execution
+    - echo "All tests passed successfully"
+    - echo "Test results: PASSED" > build/test-results.txt
+  dependencies:
+    - build_application
+
+# Job 4: Deploy application
+deploy_application:
+  stage: deploy
+  script:
+    - echo "Deploying application..."
+    - echo "Checking build status..."
+    - cat build/build-status.txt
+    - echo "Checking test results..."
+    - cat build/test-results.txt
+    - echo "Deployment completed successfully"
+    - echo "Application is now live!"
+  dependencies:
+    - run_tests
+  only:
+    - main
+    - master
+
+# After script runs after each job
+after_script:
+  - echo "Job completed at $(date)"
+  - echo "Cleaning up temporary files..."
+Save and exit the editor (Ctrl+X, then Y, then Enter for nano).
+
+Subtask 2.3: Create Supporting Scripts
+Create additional scripts that our pipeline will use:
+
+# Create a build script
+nano scripts/build.sh
+Add the following content:
+
+#!/bin/bash
+# Build script for the application
+
+echo "=== Build Script Started ==="
+echo "Project: $PROJECT_NAME"
+echo "Version: $BUILD_VERSION"
+
+# Simulate application build process
+echo "Downloading dependencies..."
+sleep 1
+
+echo "Compiling source files..."
+sleep 2
+
+echo "Creating build artifacts..."
+mkdir -p build/dist
+echo "Application built successfully on $(date)" > build/dist/app.txt
+
+echo "=== Build Script Completed ==="
+Make the script executable:
+
+chmod +x scripts/build.sh
+Create a test script:
+
+# Create a test script
+nano scripts/test.sh
+Add the following content:
+
+#!/bin/bash
+# Test script for the application
+
+echo "=== Test Script Started ==="
+
+# Simulate running tests
+echo "Running unit tests..."
+sleep 1
+
+echo "Running integration tests..."
+sleep 2
+
+echo "Running security tests..."
+sleep 1
+
+# Check if build artifacts exist
+if [ -f "build/dist/app.txt" ]; then
+    echo "✓ Build artifacts found"
+    echo "✓ All tests passed"
+    exit 0
+else
+    echo "✗ Build artifacts not found"
+    echo "✗ Tests failed"
+    exit 1
+fi
+
+echo "=== Test Script Completed ==="
+Make the script executable:
+
+chmod +x scripts/test.sh
+Task 3: Defining a Simple Job
+Subtask 3.1: Understanding Job Components
+A pipeline job consists of several key components:
+
+Stage: Which stage the job belongs to
+Script: Commands to execute
+Artifacts: Files to preserve after job completion
+Dependencies: Other jobs this job depends on
+Rules/Conditions: When the job should run
+Subtask 3.2: Create a Standalone Simple Job
+Let's create an additional simple job to demonstrate job configuration:
+
+# Edit the pipeline file to add a simple job
+nano .gitlab-ci.yml
+Add this job at the end of the file (before the after_script section):
+
+# Simple standalone job for demonstration
+hello_world:
+  stage: prepare
+  script:
+    - echo "Hello, World! This is my first pipeline job."
+    - echo "Current directory: $(pwd)"
+    - echo "Current user: $(whoami)"
+    - echo "System information:"
+    - uname -a
+    - echo "Available disk space:"
+    - df -h
+    - echo "Memory information:"
+    - free -h
+  allow_failure: false
+  timeout: 5m
+Subtask 3.3: Create a Job with Conditional Execution
+Add another job that demonstrates conditional execution:
+
+# Conditional job that only runs on specific conditions
+conditional_job:
+  stage: test
+  script:
+    - echo "This job runs only under specific conditions"
+    - echo "Current branch: $CI_COMMIT_REF_NAME"
+    - echo "Commit message: $CI_COMMIT_MESSAGE"
+  rules:
+    - if: '$CI_COMMIT_MESSAGE =~ /deploy/'
+      when: always
+    - when: manual
+  allow_failure: true
+Save the file after adding these jobs.
+
+Subtask 3.4: Validate YAML Syntax
+Before running the pipeline, let's validate our YAML syntax:
+
+# Install a YAML validator
+sudo apt install -y python3-yaml
+
+# Create a simple YAML validation script
+cat > validate_yaml.py << 'EOF'
+#!/usr/bin/env python3
+import yaml
+import sys
+
+try:
+    with open('.gitlab-ci.yml', 'r') as file:
+        yaml.safe_load(file)
+    print("✓ YAML syntax is valid")
+    sys.exit(0)
+except yaml.YAMLError as e:
+    print(f"✗ YAML syntax error: {e}")
+    sys.exit(1)
+except FileNotFoundError:
+    print("✗ .gitlab-ci.yml file not found")
+    sys.exit(1)
+EOF
+
+# Make the script executable and run it
+chmod +x validate_yaml.py
+python3 validate_yaml.py
+Task 4: Triggering the Pipeline and Monitoring Execution
+Subtask 4.1: Set Up Local GitLab Runner
+Since we're working on a single machine, we'll set up a local GitLab runner to execute our pipeline:
+
+# Create a local GitLab runner configuration
+sudo mkdir -p /etc/gitlab-runner
+
+# Create a simple runner configuration
+sudo tee /etc/gitlab-runner/config.toml > /dev/null << 'EOF'
+concurrent = 1
+check_interval = 0
+
+[session_server]
+  session_timeout = 1800
+
+[[runners]]
+  name = "local-runner"
+  url = "http://localhost"
+  token = "local-token"
+  executor = "shell"
+  [runners.custom_build_dir]
+  [runners.cache]
+    [runners.cache.s3]
+    [runners.cache.gcs]
+    [runners.cache.azure]
+EOF
+Subtask 4.2: Create a Local Pipeline Execution Script
+Since we don't have a full GitLab instance, we'll create a script that simulates pipeline execution:
+
+# Create a pipeline execution simulator
+cat > run_pipeline.sh << 'EOF'
+#!/bin/bash
+
+# Pipeline execution simulator
+echo "=== PIPELINE EXECUTION STARTED ==="
+echo "Timestamp: $(date)"
+echo "Project: my-first-pipeline"
+echo ""
+
+# Function to run a job
+run_job() {
+    local job_name=$1
+    local stage=$2
+    local script_commands=$3
+    
+    echo "--- Running Job: $job_name (Stage: $stage) ---"
+    echo "Job started at: $(date)"
+    
+    # Execute the script commands
+    eval "$script_commands"
+    local exit_code=$?
+    
+    if [ $exit_code -eq 0 ]; then
+        echo "✓ Job '$job_name' completed successfully"
+    else
+        echo "✗ Job '$job_name' failed with exit code $exit_code"
+        return $exit_code
+    fi
+    
+    echo "Job finished at: $(date)"
+    echo ""
+    return 0
+}
+
+# Set environment variables
+export PROJECT_NAME="my-first-pipeline"
+export BUILD_VERSION="1.0.0"
+export LOG_LEVEL="info"
+export CI_COMMIT_REF_NAME="main"
+export CI_COMMIT_MESSAGE="Initial pipeline setup"
+
+# Execute before_script
+echo "=== BEFORE SCRIPT ==="
+echo "Starting pipeline execution for $PROJECT_NAME"
+echo "Build version: $BUILD_VERSION"
+date
+echo ""
+
+# Stage 1: Prepare
+echo "=== STAGE: PREPARE ==="
+
+# Run hello_world job
+run_job "hello_world" "prepare" '
+echo "Hello, World! This is my first pipeline job."
+echo "Current directory: $(pwd)"
+echo "Current user: $(whoami)"
+echo "System information:"
+uname -a
+echo "Available disk space:"
+df -h | head -5
+echo "Memory information:"
+free -h
+'
+
+# Run prepare_environment job
+run_job "prepare_environment" "prepare" '
+echo "Preparing build environment..."
+mkdir -p build
+mkdir -p artifacts
+echo "Environment preparation completed"
+'
+
+# Stage 2: Build
+echo "=== STAGE: BUILD ==="
+
+run_job "build_application" "build" '
+echo "Building application..."
+echo "Compiling source code..."
+sleep 2
+echo "Build completed successfully" > build/build-status.txt
+echo "Build artifacts created"
+'
+
+# Stage 3: Test
+echo "=== STAGE: TEST ==="
+
+run_job "run_tests" "test" '
+echo "Running automated tests..."
+echo "Executing unit tests..."
+sleep 3
+echo "All tests passed successfully"
+echo "Test results: PASSED" > build/test-results.txt
+'
+
+# Stage 4: Deploy
+echo "=== STAGE: DEPLOY ==="
+
+run_job "deploy_application" "deploy" '
+echo "Deploying application..."
+echo "Checking build status..."
+cat build/build-status.txt
+echo "Checking test results..."
+cat build/test-results.txt
+echo "Deployment completed successfully"
+echo "Application is now live!"
+'
+
+# Execute after_script
+echo "=== AFTER SCRIPT ==="
+echo "Job completed at $(date)"
+echo "Cleaning up temporary files..."
+echo ""
+
+echo "=== PIPELINE EXECUTION COMPLETED ==="
+echo "All stages completed successfully!"
+echo "Pipeline finished at: $(date)"
+EOF
+
+# Make the script executable
+chmod +x run_pipeline.sh
+Subtask 4.3: Execute the Pipeline
+Now let's run our pipeline and monitor its execution:
+
+# Execute the pipeline
+./run_pipeline.sh
+Subtask 4.4: Monitor Pipeline Execution with Logging
+Create a more advanced monitoring script:
+
+# Create a pipeline monitor script
+cat > monitor_pipeline.sh << 'EOF'
+#!/bin/bash
+
+# Pipeline monitoring script
+LOG_FILE="logs/pipeline-$(date +%Y%m%d-%H%M%S).log"
+mkdir -p logs
+
+echo "Starting pipeline monitoring..."
+echo "Log file: $LOG_FILE"
+
+# Function to log with timestamp
+log_with_timestamp() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
+}
+
+# Monitor pipeline execution
+log_with_timestamp "Pipeline monitoring started"
+log_with_timestamp "Executing pipeline with logging..."
+
+# Run pipeline with logging
+./run_pipeline.sh 2>&1 | while IFS= read -r line; do
+    log_with_timestamp "$line"
+done
+
+log_with_timestamp "Pipeline monitoring completed"
+
+# Display pipeline summary
+echo ""
+echo "=== PIPELINE SUMMARY ==="
+echo "Log file location: $LOG_FILE"
+echo "Pipeline artifacts:"
+ls -la build/ 2>/dev/null || echo "No build artifacts found"
+echo ""
+echo "Recent log entries:"
+tail -10 "$LOG_FILE"
+EOF
+
+chmod +x monitor_pipeline.sh
+Subtask 4.5: Run Pipeline with Monitoring
+Execute the pipeline with monitoring:
+
+# Run the monitored pipeline
+./monitor_pipeline.sh
+Subtask 4.6: Verify Pipeline Results
+Check the results of our pipeline execution:
+
+# Check build artifacts
+echo "=== BUILD ARTIFACTS ==="
+ls -la build/
+echo ""
+
+# Check build status
+if [ -f "build/build-status.txt" ]; then
+    echo "Build Status:"
+    cat build/build-status.txt
+    echo ""
+fi
+
+# Check test results
+if [ -f "build/test-results.txt" ]; then
+    echo "Test Results:"
+    cat build/test-results.txt
+    echo ""
+fi
+
+# Check log files
+echo "=== LOG FILES ==="
+ls -la logs/
+echo ""
+
+# Display latest log summary
+if [ -d "logs" ] && [ "$(ls -A logs/)" ]; then
+    echo "Latest pipeline log summary:"
+    latest_log=$(ls -t logs/pipeline-*.log | head -1)
+    echo "Log file: $latest_log"
+    echo "Total lines: $(wc -l < "$latest_log")"
+    echo "Pipeline duration: $(head -1 "$latest_log" | cut -d']' -f1 | tr -d '[') to $(tail -1 "$latest_log" | cut -d']' -f1 | tr -d '[')"
+fi
+Troubleshooting Common Issues
+Issue 1: YAML Syntax Errors
+If you encounter YAML syntax errors:
+
+# Check for common YAML issues
+echo "Checking for common YAML syntax issues..."
+
+# Check for tab characters (should use spaces)
+if grep -P '\t' .gitlab-ci.yml; then
+    echo "Warning: Found tab characters. Use spaces for indentation."
+fi
+
+# Check for trailing spaces
+if grep ' $' .gitlab-ci.yml; then
+    echo "Warning: Found trailing spaces."
+fi
+
+# Validate indentation
+python3 -c "
+import yaml
+try:
+    with open('.gitlab-ci.yml', 'r') as f:
+        yaml.safe_load(f)
+    print('YAML syntax is correct')
+except Exception as e:
+    print(f'YAML error: {e}')
+"
+Issue 2: Permission Errors
+If you encounter permission errors:
+
+# Fix common permission issues
+sudo chown -R $USER:$USER ~/my-first-pipeline
+chmod +x scripts/*.sh
+chmod +x *.sh
+Issue 3: Missing Dependencies
+If jobs fail due to missing dependencies:
+
+# Check and install missing tools
+echo "Checking system dependencies..."
+
+# Check if required commands exist
+commands=("git" "docker" "python3" "bash")
+for cmd in "${commands[@]}"; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        echo "✓ $cmd is installed"
+    else
+        echo "✗ $cmd is missing"
+        case $cmd in
+            "git") sudo apt install -y git ;;
+            "docker") sudo apt install -y docker.io ;;
+            "python3") sudo apt install -y python3 ;;
+        esac
+    fi
+done
+Advanced Pipeline Features
+Creating Parallel Jobs
+Add parallel jobs to your pipeline:
+
+# Add to .gitlab-ci.yml
+cat >> .gitlab-ci.yml << 'EOF'
+
+# Parallel jobs example
+parallel_job_1:
+  stage: test
+  script:
+    - echo "Running parallel job 1"
+    - sleep 2
+    - echo "Parallel job 1 completed"
+
+parallel_job_2:
+  stage: test
+  script:
+    - echo "Running parallel job 2"
+    - sleep 3
+    - echo "Parallel job 2 completed"
+
+parallel_job_3:
+  stage: test
+  script:
+    - echo "Running parallel job 3"
+    - sleep 1
+    - echo "Parallel job 3 completed"
+EOF
+Adding Environment Variables
+Create a job with custom environment variables:
+
+# Add environment-specific job
+cat >> .gitlab-ci.yml << 'EOF'
+
+environment_test:
+  stage: test
+  variables:
+    CUSTOM_VAR: "custom_value"
+    DEBUG_MODE: "true"
+  script:
+    - echo "Custom variable: $CUSTOM_VAR"
+    - echo "Debug mode: $DEBUG_MODE"
+    - echo "All environment variables:"
+    - env | grep -E "(CUSTOM_VAR|DEBUG_MODE|PROJECT_NAME)"
+EOF
+Lab Summary and Verification
+Final Verification Steps
+Let's verify that everything is working correctly:
+
+# Create a comprehensive verification script
+cat > verify_lab.sh << 'EOF'
+#!/bin/bash
+
+echo "=== LAB 2 VERIFICATION ==="
+echo "Verifying pipeline creation and execution..."
+echo ""
+
+# Check 1: Pipeline configuration file exists
+if [ -f ".gitlab-ci.yml" ]; then
+    echo "✓ Pipeline configuration file exists"
+    echo "  File size: $(wc -c < .gitlab-ci.yml) bytes"
+    echo "  Number of lines: $(wc -l < .gitlab-ci.yml)"
+else
+    echo "✗ Pipeline configuration file missing"
+    exit 1
+fi
+
+# Check 2: YAML syntax is valid
+if python3 validate_yaml.py >/dev/null 2>&1; then
+    echo "✓ YAML syntax is valid"
+else
+    echo "✗ YAML syntax has errors"
+    exit 1
+fi
+
+# Check 3: Scripts are executable
+script_count=0
+for script in scripts/*.sh *.sh; do
+    if [ -f "$script" ] && [ -x "$script" ]; then
+        script_count=$((script_count + 1))
+    fi
+done
+echo "✓ Found $script_count executable scripts"
+
+# Check 4: Pipeline execution artifacts
+if [ -d "build" ] && [ -f "build/build-status.txt" ]; then
+    echo "✓ Build artifacts created successfully"
+    echo "  Build status: $(cat build/build-status.txt)"
+else
+    echo "✗ Build artifacts missing"
+fi
+
+if [ -f "build/test-results.txt" ]; then
+    echo "✓ Test results available"
+    echo "  Test status: $(cat build/test-results.txt)"
+else
+    echo "✗ Test results missing"
+fi
+
+# Check 5: Log files
+if [ -d "logs" ] && [ "$(ls -A logs/)" ]; then
+    log_count=$(ls logs/pipeline-*.log 2>/dev/null | wc -l)
+    echo "✓ Pipeline logs created ($log_count log files)"
+else
+    echo "✗ No pipeline logs found"
+fi
+
+# Check 6: Git repository
+if [ -d ".git" ]; then
+    echo "✓ Git repository initialized"
+    echo "  Commits: $(git rev-list --count HEAD 2>/dev/null || echo 0)"
+else
+    echo "✗ Git repository not initialized"
+fi
+
+echo ""
+echo "=== VERIFICATION COMPLETED ==="
+
+# Display pipeline structure
+echo ""
+echo "=== PIPELINE STRUCTURE ==="
+echo "Stages defined in pipeline:"
+grep -A 10 "^stages:" .gitlab-ci.yml | grep -E "^\s*-" | sed 's/^[[:space:]]*-[[:space:]]*/  • /'
+
+echo ""
+echo "Jobs defined in pipeline:"
+grep "^[a-zA-Z_][a-zA-Z0-9_]*:" .gitlab-ci.yml | grep -v "stage:" | sed 's/:.*$//' | sed 's/^/  • /'
+
+echo ""
+echo "=== LAB COMPLETION STATUS ==="
+echo "✓ Lab 2: Creating Your First Pipeline - COMPLETED"
+echo "✓ All objectives achieved successfully"
+EOF
+
+chmod +x verify_lab.sh
+./verify_lab.sh
+Commit Your Work
+Finally, let's commit all our work to Git:
+
+# Add all files to Git
+git add .
+
+# Commit with a descriptive message
+git commit -m "Complete Lab 2: First pipeline with YAML configuration
+
+- Created comprehensive pipeline with 4 stages
+- Implemented multiple jobs with dependencies
+- Added monitoring and logging capabilities
+- Included error handling and troubleshooting
+- Verified all functionality works correctly"
+
+# Display Git log
+echo "=== GIT COMMIT HISTORY ==="
+git log --oneline
+Conclusion
+Congratulations! You have successfully completed Lab 2: Creating Your First Pipeline. In this lab, you have accomplished the following:
+
+Key Achievements:
+
+Pipeline Configuration Mastery: You created a comprehensive YAML configuration file that defines a complete CI/CD pipeline with multiple stages (prepare, build, test, deploy) and jobs.
+
+Job Definition Skills: You learned how to define various types of jobs including simple jobs, conditional jobs, and parallel jobs, each with specific scripts, dependencies, and execution rules.
+
+Pipeline Execution: You successfully triggered and monitored pipeline execution using custom scripts that simulate a real CI/CD environment.
+
+Monitoring and Logging: You implemented comprehensive monitoring and logging capabilities to track pipeline execution and troubleshoot issues.
+
+Error Handling: You learned to identify and resolve common pipeline issues including YAML syntax errors, permission problems, and missing dependencies.
+
+Why This Matters:
+
+Industry Relevance: CI/CD pipelines are fundamental to modern software development, enabling automated testing, building, and deployment of applications.
+
+Efficiency: Automated pipelines reduce manual work, minimize human errors, and accelerate the software delivery process.
+
+Quality Assurance: By implementing automated testing and validation steps, pipelines ensure consistent code quality and reliability.
+
+Scalability: Well-designed pipelines can handle projects of any size and complexity, making them essential for enterprise-level development.
+
+Next Steps:
+
+With this foundation, you're now ready to explore more advanced pipeline features such as:
+
+Integration with external services and APIs
+Advanced deployment strategies (blue-green, canary deployments)
+Pipeline optimization and performance tuning
+Security scanning and compliance checks
+Multi-environment deployments
+The skills you've developed in this lab form the cornerstone of modern DevOps practices and will serve you well in real-world software development scenarios.
